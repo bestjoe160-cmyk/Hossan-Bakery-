@@ -1,0 +1,6 @@
+{
+  "name": "Hosanna Bakery & Gifted Collections",
+  "description": "Fresh daily artisan bakes, custom celebration cakes, luxury gift hampers, candles, mugs, and apparel from Auchi, Edo State, Nigeria.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1075 @@
+import { useEffect, useState, useCallback, type ChangeEvent, type FormEvent } from 'react';
+import {
+  Lock,
+  LogOut,
+  Package,
+  CakeSlice,
+  ShoppingBag,
+  BarChart3,
+  Plus,
+  Trash2,
+  Pencil,
+  Upload,
+  MessageCircle,
+  X,
+  Eye,
+  EyeOff,
+  Printer,
+} from 'lucide-react';
+import { ProductImage } from '../components/ProductImage';
+import { PrintableReceipt } from '../components/PrintableReceipt';
+import { useStore } from '../context/StoreContext';
+import {
+  CATEGORIES,
+  HERO_IMAGES,
+  ORDER_STATUS_STEPS,
+} from '../lib/constants';
+import { buildWhatsAppLink, formatNaira, formatShortDate } from '../lib/format';
+import type {
+  AdminOverview,
+  CakeInquiryRecord,
+  OrderRecord,
+  Product,
+} from '../lib/types';
+
+type AdminTab = 'orders' | 'cakes' | 'products' | 'overview';
+
+interface ProductFormState {
+  id: number | null;
+  name: string;
+  category: string;
+  description: string;
+  priceNgn: string;
+  comparePriceNgn: string;
+  imageUrl: string;
+  badge: string;
+  inStock: boolean;
+  featured: boolean;
+  isFlashSale: boolean;
+  stockCount: string;
+}
+
+const EMPTY_FORM: ProductFormState = {
+  id: null,
+  name: '',
+  category: CATEGORIES[0],
+  description: '',
+  priceNgn: '',
+  comparePriceNgn: '',
+  imageUrl: HERO_IMAGES.bakery,
+  badge: '',
+  inStock: true,
+  featured: true,
+  isFlashSale: false,
+  stockCount: '20',
+};
+
+export function AdminPage() {
+  const { showToast } = useStore();
+
+  // Session token kept strictly in React memory (never localStorage/sessionStorage)
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  const [checkingStatus, setCheckingStatus] = useState(true);
+  const [needsSetup, setNeedsSetup] = useState(false);
+
+  const [passwordInput, setPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [signingIn, setSigningIn] = useState(false);
+
+  const [activeTab, setActiveTab] = useState<AdminTab>('orders');
+  const [overview, setOverview] = useState<AdminOverview | null>(null);
+  const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [inquiries, setInquiries] = useState<CakeInquiryRecord[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [loadingData, setLoadingData] = useState(false);
+
+  const [showProductForm, setShowProductForm] = useState(false);
+  const [form, setForm] = useState<ProductFormState>(EMPTY_FORM);
+  const [savingProduct, setSavingProduct] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [receiptOrder, setReceiptOrder] = useState<OrderRecord | null>(null);
+
+  const adminFetch = useCallback(
+    async (input: string, init: RequestInit = {}, overrideToken?: string) => {
+      const token = overrideToken ?? sessionToken;
+      if (!token) {
+        throw new Error('Please unlock the admin dashboard first.');
+      }
+      const headers = new Headers(init.headers);
+      headers.set('Authorization', `Bearer ${token}`);
+      if (typeof init.body === 'string' && !headers.has('Content-Type')) {
+        headers.set('Content-Type', 'application/json');
+      }
+      return fetch(input, { ...init, headers });
+    },
+    [sessionToken],
+  );
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/admin/auth-status')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data) {
+          setNeedsSetup(Boolean(data.needsSetup));
+        }
+      })
+      .catch(() => {
+        if (active) setAuthError('Unable to check admin status right now.');
+      })
+      .finally(() => {
+        if (active) setCheckingStatus(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const loadAllAdminData = useCallback(
+    async (overrideToken?: string) => {
+      setLoadingData(true);
+      try {
+        const [ovRes, ordRes, inqRes, prodRes] = await Promise.all([
+          adminFetch('/api/admin/overview', {}, overrideToken),
+          adminFetch('/api/admin/orders', {}, overrideToken),
+          adminFetch('/api/admin/cake-inquiries', {}, overrideToken),
+          adminFetch('/api/admin/products', {}, overrideToken),
+        ]);
+        if (ovRes.status === 401) {
+          setSessionToken(null);
+          setAuthError('Your session expired. Please enter the admin password again.');
+          return;
+        }
+        if (ovRes.ok) setOverview((await ovRes.json()).overview);
+        if (ordRes.ok) setOrders((await ordRes.json()).orders || []);
+        if (inqRes.ok) setInquiries((await inqRes.json()).inquiries || []);
+        if (prodRes.ok) setProducts((await prodRes.json()).products || []);
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Unable to load admin data.');
+      } finally {
+        setLoadingData(false);
+      }
+    },
+    [adminFetch],
+  );
+
+  const handlePasswordSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+
+    if (needsSetup && passwordInput !== confirmPasswordInput) {
+      setAuthError('Passwords do not match. Please re-enter carefully.');
+      return;
+    }
+
+    setSigningIn(true);
+    try {
+      const endpoint = needsSetup ? '/api/admin/setup' : '/api/admin/login';
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: passwordInput }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        if (data?.needsSetup) setNeedsSetup(true);
+        throw new Error(data?.error || 'Unable to unlock dashboard.');
+      }
+
+      const token = String(data.token);
+      setSessionToken(token);
+      setNeedsSetup(false);
+      setPasswordInput('');
+      setConfirmPasswordInput('');
+      await loadAllAdminData(token);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Incorrect password.');
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    const token = sessionToken;
+    setSessionToken(null);
+    setOrders([]);
+    setInquiries([]);
+    setOverview(null);
+    if (token) {
+      await fetch('/api/admin/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {});
+    }
+  };
+
+  const handleUpdateOrder = async (
+    orderId: number,
+    patch: { trackingStatus?: string; paymentStatus?: string },
+  ) => {
+    try {
+      const res = await adminFetch(`/api/admin/orders/${orderId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      if (!res.ok) throw new Error('Update failed');
+      const updated: OrderRecord = (await res.json()).order;
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? updated : o)));
+      const ovRes = await adminFetch('/api/admin/overview');
+      if (ovRes.ok) setOverview((await ovRes.json()).overview);
+      showToast(`Order ${updated.trackingId} updated.`);
+    } catch {
+      showToast('Unable to update order status.', 'error');
+    }
+  };
+
+  const handleUpdateInquiry = async (inquiryId: number, status: string) => {
+    try {
+      const res = await adminFetch(`/api/admin/cake-inquiries/${inquiryId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      });
+      if (!res.ok) throw new Error('Update failed');
+      const updated: CakeInquiryRecord = (await res.json()).inquiry;
+      setInquiries((prev) => prev.map((i) => (i.id === inquiryId ? updated : i)));
+      showToast(`Cake request ${updated.referenceCode} marked ${status}.`);
+    } catch {
+      showToast('Unable to update cake request.', 'error');
+    }
+  };
+
+  const handleToggleStock = async (product: Product) => {
+    try {
+      const res = await adminFetch(`/api/admin/products/${product.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ inStock: !product.inStock }),
+      });
+      if (!res.ok) throw new Error('Toggle failed');
+      const updated: Product = (await res.json()).product;
+      setProducts((prev) => prev.map((p) => (p.id === product.id ? updated : p)));
+      showToast(`${updated.name} marked ${updated.inStock ? 'In Stock' : 'Sold Out'}.`);
+    } catch {
+      showToast('Could not update stock status.', 'error');
+    }
+  };
+
+  const handleDeleteProduct = async (product: Product) => {
+    try {
+      const res = await adminFetch(`/api/admin/products/${product.id}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) throw new Error('Delete failed');
+      setProducts((prev) => prev.filter((p) => p.id !== product.id));
+      showToast(`Deleted "${product.name}".`, 'info');
+    } catch {
+      showToast('Could not delete product.', 'error');
+    }
+  };
+
+  const handleImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      showToast('Please select a JPG, PNG, or WebP photo.', 'error');
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      showToast('Photo must be smaller than 2MB.', 'error');
+      return;
+    }
+
+    setUploadingImage(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error('File read failed'));
+        reader.readAsDataURL(file);
+      });
+
+      const res = await adminFetch('/api/admin/upload-image', {
+        method: 'POST',
+        body: JSON.stringify({
+          mimeType: file.type,
+          dataBase64: dataUrl,
+        }),
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(payload?.error || 'Upload failed');
+      setForm((prev) => ({ ...prev, imageUrl: payload.url }));
+      showToast('Product photo uploaded successfully.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Upload failed.', 'error');
+    } finally {
+      setUploadingImage(false);
+    }
+  };
+
+  const handleSaveProduct = async (e: FormEvent) => {
+    e.preventDefault();
+    setSavingProduct(true);
+    try {
+      const payload = {
+        name: form.name.trim(),
+        category: form.category,
+        description: form.description.trim(),
+        priceNgn: Number(form.priceNgn),
+        comparePriceNgn: form.comparePriceNgn.trim()
+          ? Number(form.comparePriceNgn)
+          : null,
+        imageUrl: form.imageUrl.trim(),
+        badge: form.badge.trim() || null,
+        inStock: form.inStock,
+        featured: form.featured,
+        isFlashSale: form.isFlashSale,
+        stockCount: Number(form.stockCount) || 0,
+      };
+      const isEdit = form.id !== null;
+      const res = await adminFetch(
+        isEdit ? `/api/admin/products/${form.id}` : '/api/admin/products',
+        {
+          method: isEdit ? 'PATCH' : 'POST',
+          body: JSON.stringify(payload),
+        },
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || 'Could not save product.');
+      const saved: Product = data.product;
+      setProducts((prev) =>
+        isEdit ? prev.map((p) => (p.id === saved.id ? saved : p)) : [saved, ...prev],
+      );
+      setShowProductForm(false);
+      setForm(EMPTY_FORM);
+      showToast(isEdit ? 'Product updated.' : 'Product added to store.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Save failed.', 'error');
+    } finally {
+      setSavingProduct(false);
+    }
+  };
+
+  if (checkingStatus) {
+    return (
+      <div className="mx-auto max-w-[1280px] px-4 py-16 text-center text-sm text-neutral-500">
+        Loading admin access...
+      </div>
+    );
+  }
+
+  if (!sessionToken) {
+    return (
+      <div className="mx-auto max-w-sm px-4 py-16">
+        <div className="rounded-lg bg-white p-7 shadow-sm space-y-5">
+          <div className="text-center space-y-1.5">
+            <span className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-orange-50 text-[#F68B1E]">
+              <Lock className="h-5 w-5" />
+            </span>
+            <h1 className="font-display text-xl font-bold text-[#282828]">
+              {needsSetup ? 'Set Admin Password' : 'Admin Dashboard'}
+            </h1>
+            <p className="text-xs text-neutral-500">
+              {needsSetup
+                ? 'First-time setup: create the password to protect orders, cakes, and inventory.'
+                : 'Enter the staff password to unlock the Hosanna Bakery dashboard.'}
+            </p>
+          </div>
+
+          {authError && (
+            <div className="rounded-md border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800">
+              {authError}
+            </div>
+          )}
+
+          <form onSubmit={handlePasswordSubmit} className="space-y-3.5">
+            <div>
+              <label
+                htmlFor="admin-password"
+                className="block text-xs font-semibold text-neutral-700 mb-1"
+              >
+                {needsSetup ? 'New Password' : 'Password'}
+              </label>
+              <div className="relative">
+                <input
+                  id="admin-password"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  autoFocus
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  placeholder="Enter password"
+                  className="h-11 w-full rounded-md border border-neutral-300 px-3.5 pr-10 text-sm focus:border-[#F68B1E] focus:outline-none focus:ring-2 focus:ring-[#F68B1E]/25"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-neutral-400 hover:text-neutral-700 cursor-pointer"
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+
+            {needsSetup && (
+              <div>
+                <label
+                  htmlFor="admin-password-confirm"
+                  className="block text-xs font-semibold text-neutral-700 mb-1"
+                >
+                  Confirm Password
+                </label>
+                <input
+                  id="admin-password-confirm"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  value={confirmPasswordInput}
+                  onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                  placeholder="Re-enter password"
+                  className="h-11 w-full rounded-md border border-neutral-300 px-3.5 text-sm focus:border-[#F68B1E] focus:outline-none focus:ring-2 focus:ring-[#F68B1E]/25"
+                />
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={signingIn}
+              className="h-11 w-full rounded-md bg-[#F68B1E] text-xs font-semibold tracking-wide text-white shadow-sm hover:bg-[#E0760C] disabled:opacity-60 transition-colors cursor-pointer"
+            >
+              {signingIn
+                ? 'UNLOCKING...'
+                : needsSetup
+                  ? 'SAVE PASSWORD & ENTER'
+                  : 'UNLOCK DASHBOARD'}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  const tabs: Array<{ id: AdminTab; label: string; icon: typeof Package }> = [
+    { id: 'orders', label: 'Orders & Tracking', icon: Package },
+    { id: 'cakes', label: 'Custom Cake Requests', icon: CakeSlice },
+    { id: 'products', label: 'Products & Inventory', icon: ShoppingBag },
+    { id: 'overview', label: 'Sales Overview', icon: BarChart3 },
+  ];
+
+  return (
+    <div className="mx-auto max-w-[1280px] px-4 py-6 space-y-5">
+      {/* Admin Top Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg bg-white px-5 py-4 shadow-sm">
+        <div>
+          <h1 className="font-display text-xl font-bold text-[#282828]">
+            Hosanna Staff Admin Dashboard
+          </h1>
+          <p className="text-xs text-neutral-500">
+            Manage orders, custom cake inquiries, and catalog inventory
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={handleSignOut}
+          className="inline-flex h-9 items-center gap-1.5 rounded-md border border-neutral-300 px-3.5 text-xs font-semibold text-[#282828] hover:bg-neutral-100 cursor-pointer"
+        >
+          <LogOut className="h-3.5 w-3.5" />
+          <span>Lock Dashboard</span>
+        </button>
+      </div>
+
+      {/* Tabs */}
+      <div className="flex items-center gap-1 overflow-x-auto rounded-lg bg-white p-1.5 shadow-sm hide-scrollbar">
+        {tabs.map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`inline-flex items-center gap-2 rounded-md px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                active
+                  ? 'bg-[#F68B1E] text-white'
+                  : 'text-neutral-700 hover:bg-neutral-100'
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {loadingData && (
+        <div className="rounded-lg bg-white p-6 text-center text-sm text-neutral-500 shadow-sm">
+          Refreshing store records...
+        </div>
+      )}
+
+      {/* TAB 1: ORDERS & TRACKING */}
+      {activeTab === 'orders' && (
+        <section className="rounded-lg bg-white shadow-sm overflow-hidden">
+          <div className="flex items-center justify-between border-b border-neutral-100 px-5 py-4">
+            <h2 className="font-display text-base font-bold text-[#282828]">
+              Orders &amp; Tracking ({orders.length})
+            </h2>
+          </div>
+
+          {orders.length === 0 ? (
+            <div className="px-5 py-12 text-center text-sm text-neutral-500">
+              No customer orders placed yet.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-neutral-50 text-xs font-semibold text-neutral-600 border-b border-neutral-200">
+                  <tr>
+                    <th className="px-4 py-3">Order ID</th>
+                    <th className="px-4 py-3">Customer</th>
+                    <th className="px-4 py-3">Items &amp; Gift Note</th>
+                    <th className="px-4 py-3">Total (₦)</th>
+                    <th className="px-4 py-3">Payment</th>
+                    <th className="px-4 py-3">Tracking Status</th>
+                    <th className="px-4 py-3 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-neutral-100">
+                  {orders.map((ord) => (
+                    <tr key={ord.id} className="align-top hover:bg-neutral-50/70">
+                      <td className="px-4 py-3.5 whitespace-nowrap">
+                        <p className="font-bold text-[#282828] tabular-nums">{ord.trackingId}</p>
+                        <p className="text-[11px] text-neutral-500">{formatShortDate(ord.createdAt)}</p>
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <p className="font-medium text-[#282828]">{ord.customerName}</p>
+                        <p className="text-xs text-neutral-500 tabular-nums">{ord.customerPhone}</p>
+                        <p className="text-[11px] text-neutral-500 mt-0.5 max-w-[180px] truncate">
+                          {ord.deliveryAddress || 'Auchi Store Pickup'}
+                        </p>
+                      </td>
+                      <td className="px-4 py-3.5 max-w-[240px]">
+                        <p className="text-xs text-[#282828]">
+                          {ord.items.map((i) => `${i.name} ×${i.quantity}`).join(', ')}
+                        </p>
+                        {ord.giftNote && (
+                          <p className="mt-1 text-[11px] text-[#E0760C] font-medium">
+                            Gift Note: {ord.giftNote}
+                          </p>
+                        )}
+                      </td>
+                      <td className="px-4 py-3.5 font-bold text-[#282828] tabular-nums whitespace-nowrap">
+                        {formatNaira(ord.totalNgn)}
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <select
+                          aria-label={`Payment status for ${ord.trackingId}`}
+                          value={ord.paymentStatus}
+                          onChange={(e) =>
+                            handleUpdateOrder(ord.id, { paymentStatus: e.target.value })
+                          }
+                          className="h-8 rounded border border-neutral-300 bg-white px-2 text-xs font-medium focus:border-[#F68B1E] focus:outline-none"
+                        >
+                          <option value="Paid">Paid</option>
+                          <option value="Pending WhatsApp Confirmation">Pending WhatsApp</option>
+                          <option value="Awaiting Transfer">Awaiting Transfer</option>
+                          <option value="Awaiting Payment">Awaiting Payment</option>
+                        </select>
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <select
+                          aria-label={`Tracking status for ${ord.trackingId}`}
+                          value={ord.trackingStatus}
+                          onChange={(e) =>
+                            handleUpdateOrder(ord.id, { trackingStatus: e.target.value })
+                          }
+                          className="h-8 rounded border border-neutral-300 bg-white px-2 text-xs font-semibold focus:border-[#F68B1E] focus:outline-none"
+                        >
+                          {ORDER_STATUS_STEPS.map((step) => (
+                            <option key={step} value={step}>
+                              {step}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="px-4 py-3.5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setReceiptOrder(ord)}
+                            aria-label={`Print receipt for ${ord.trackingId}`}
+                            className="inline-flex h-8 items-center gap-1 rounded-md border border-neutral-300 bg-white px-2.5 text-[11px] font-semibold text-[#282828] hover:bg-neutral-100 cursor-pointer"
+                          >
+                            <Printer className="h-3.5 w-3.5" />
+                            <span>Receipt</span>
+                          </button>
+                          <a
+                            href={buildWhatsAppLink(
+                              ord.customerPhone,
+                              `Hello ${ord.customerName}, update on your Hosanna Bakery order ${ord.trackingId}: status is now "${ord.trackingStatus}".`,
+                            )}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex h-8 items-center gap-1 rounded-md bg-emerald-700 px-2.5 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" />
+                            <span>WhatsApp</span>
+                          </a>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* TAB 2: CUSTOM CAKE REQUESTS */}
+      {activeTab === 'cakes' && (
+        <section className="rounded-lg bg-white shadow-sm overflow-hidden">
+          <div className="border-b border-neutral-100 px-5 py-4">
+            <h2 className="font-display text-base font-bold text-[#282828]">
+              Custom Cake Inquiries ({inquiries.length})
+            </h2>
+          </div>
+
+          {inquiries.length === 0 ? (
+            <div className="px-5 py-12 text-center text-sm text-neutral-500">
+              No custom cake inquiries yet.
+            </div>
+          ) : (
+            <div className="divide-y divide-neutral-100">
+              {inquiries.map((inq) => (
+                <div
+                  key={inq.id}
+                  className="flex flex-col gap-4 p-5 lg:flex-row lg:items-start lg:justify-between"
+                >
+                  <div className="space-y-1 text-sm">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-[#282828] tabular-nums">
+                        {inq.referenceCode}
+                      </span>
+                      <span className="text-neutral-400">·</span>
+                      <span className="font-medium text-[#282828]">{inq.customerName}</span>
+                      <span className="text-neutral-400">·</span>
+                      <span className="text-xs text-neutral-500 tabular-nums">
+                        {inq.customerPhone}
+                      </span>
+                    </div>
+                    <p className="text-neutral-700">
+                      {inq.size} · {inq.flavor} · {inq.tiers} {inq.tiers === 1 ? 'Tier' : 'Tiers'}
+                    </p>
+                    <p className="text-xs text-neutral-500">
+                      Event: {inq.eventDate} · {inq.fulfillmentType === 'pickup' ? 'Pickup' : 'Delivery'}: {inq.fulfillmentDate}
+                    </p>
+                    {inq.inscription && (
+                      <p className="text-xs text-[#E0760C] font-medium">
+                        Inscription: &ldquo;{inq.inscription}&rdquo;
+                      </p>
+                    )}
+                    {inq.notes && (
+                      <p className="text-xs text-neutral-600">Notes: {inq.notes}</p>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <select
+                      aria-label={`Status for ${inq.referenceCode}`}
+                      value={inq.status}
+                      onChange={(e) => handleUpdateInquiry(inq.id, e.target.value)}
+                      className="h-9 rounded-md border border-neutral-300 bg-white px-2.5 text-xs font-semibold focus:border-[#F68B1E] focus:outline-none"
+                    >
+                      <option value="New">New</option>
+                      <option value="Quoted">Quoted</option>
+                      <option value="Confirmed">Confirmed</option>
+                      <option value="Completed">Completed</option>
+                    </select>
+                    <a
+                      href={buildWhatsAppLink(
+                        inq.customerPhone,
+                        `Hello ${inq.customerName}, thank you for contacting Hosanna Bakery about your custom cake request ${inq.referenceCode} (${inq.size}, ${inq.flavor}). Here is our quote:`,
+                      )}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex h-9 items-center gap-1.5 rounded-md bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-800"
+                    >
+                      <MessageCircle className="h-3.5 w-3.5" />
+                      <span>Send Quote</span>
+                    </a>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* TAB 3: PRODUCTS & INVENTORY */}
+      {activeTab === 'products' && (
+        <section className="space-y-4">
+          <div className="flex items-center justify-between rounded-lg bg-white px-5 py-4 shadow-sm">
+            <h2 className="font-display text-base font-bold text-[#282828]">
+              Catalog &amp; Inventory ({products.length})
+            </h2>
+            <button
+              type="button"
+              onClick={() => {
+                setForm(EMPTY_FORM);
+                setShowProductForm(true);
+              }}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md bg-[#F68B1E] px-4 text-xs font-semibold text-white hover:bg-[#E0760C] cursor-pointer"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Add Product</span>
+            </button>
+          </div>
+
+          {showProductForm && (
+            <form
+              onSubmit={handleSaveProduct}
+              className="rounded-lg bg-white p-6 shadow-sm space-y-4 border border-[#F68B1E]/30"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-base font-bold text-[#282828]">
+                  {form.id ? 'Edit Product' : 'Add New Product'}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setShowProductForm(false)}
+                  aria-label="Close product form"
+                  className="p-1 text-neutral-500 hover:text-[#282828] cursor-pointer"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                    Product Name *
+                  </label>
+                  <input
+                    required
+                    value={form.name}
+                    onChange={(e) => setForm({ ...form, name: e.target.value })}
+                    className="h-10 w-full rounded-md border border-neutral-300 px-3 text-sm focus:border-[#F68B1E] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                    Category *
+                  </label>
+                  <select
+                    value={form.category}
+                    onChange={(e) => setForm({ ...form, category: e.target.value })}
+                    className="h-10 w-full rounded-md border border-neutral-300 bg-white px-3 text-sm focus:border-[#F68B1E] focus:outline-none"
+                  >
+                    {CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>{cat}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                    Selling Price (₦) *
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={100}
+                    value={form.priceNgn}
+                    onChange={(e) => setForm({ ...form, priceNgn: e.target.value })}
+                    className="h-10 w-full rounded-md border border-neutral-300 px-3 text-sm tabular-nums focus:border-[#F68B1E] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                    Regular / Compare Price (₦)
+                  </label>
+                  <input
+                    type="number"
+                    min={100}
+                    value={form.comparePriceNgn}
+                    onChange={(e) => setForm({ ...form, comparePriceNgn: e.target.value })}
+                    className="h-10 w-full rounded-md border border-neutral-300 px-3 text-sm tabular-nums focus:border-[#F68B1E] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                    Short Label (optional)
+                  </label>
+                  <input
+                    value={form.badge}
+                    onChange={(e) => setForm({ ...form, badge: e.target.value })}
+                    placeholder="Fresh Today"
+                    className="h-10 w-full rounded-md border border-neutral-300 px-3 text-sm focus:border-[#F68B1E] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                  Description *
+                </label>
+                <textarea
+                  required
+                  rows={2}
+                  value={form.description}
+                  onChange={(e) => setForm({ ...form, description: e.target.value })}
+                  className="w-full rounded-md border border-neutral-300 p-3 text-sm focus:border-[#F68B1E] focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-12 items-end">
+                <div className="sm:col-span-7">
+                  <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                    Product Photo URL or Upload *
+                  </label>
+                  <input
+                    required
+                    value={form.imageUrl}
+                    onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
+                    className="h-10 w-full rounded-md border border-neutral-300 px-3 text-sm focus:border-[#F68B1E] focus:outline-none"
+                  />
+                </div>
+                <div className="sm:col-span-5">
+                  <label className="flex h-10 items-center justify-center gap-2 rounded-md border border-dashed border-[#F68B1E] bg-orange-50/50 px-3 text-xs font-semibold text-[#F68B1E] hover:bg-orange-50 cursor-pointer">
+                    <Upload className="h-4 w-4" />
+                    <span>{uploadingImage ? 'UPLOADING...' : 'UPLOAD PHOTO (JPG/PNG/WEBP)'}</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={handleImageUpload}
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-5 text-sm">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.inStock}
+                    onChange={(e) => setForm({ ...form, inStock: e.target.checked })}
+                    className="accent-[#F68B1E]"
+                  />
+                  <span>In Stock</span>
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.featured}
+                    onChange={(e) => setForm({ ...form, featured: e.target.checked })}
+                    className="accent-[#F68B1E]"
+                  />
+                  <span>Featured (Top Selling)</span>
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.isFlashSale}
+                    onChange={(e) => setForm({ ...form, isFlashSale: e.target.checked })}
+                    className="accent-[#F68B1E]"
+                  />
+                  <span>Today&apos;s Fresh Bakes Shelf</span>
+                </label>
+              </div>
+
+              <div className="flex items-center gap-3 pt-2">
+                <button
+                  type="submit"
+                  disabled={savingProduct}
+                  className="h-10 rounded-md bg-[#F68B1E] px-6 text-xs font-semibold text-white hover:bg-[#E0760C] disabled:opacity-60 cursor-pointer"
+                >
+                  {savingProduct ? 'SAVING...' : 'SAVE PRODUCT'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowProductForm(false)}
+                  className="h-10 rounded-md border border-neutral-300 px-5 text-xs font-semibold text-[#282828] hover:bg-neutral-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="rounded-lg bg-white shadow-sm overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-neutral-50 text-xs font-semibold text-neutral-600 border-b border-neutral-200">
+                <tr>
+                  <th className="px-4 py-3">Product</th>
+                  <th className="px-4 py-3">Category</th>
+                  <th className="px-4 py-3">Price</th>
+                  <th className="px-4 py-3">Availability</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-neutral-100">
+                {products.map((prod) => (
+                  <tr key={prod.id} className="hover:bg-neutral-50/70">
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-3">
+                        <div className="h-11 w-14 shrink-0 overflow-hidden rounded bg-neutral-100">
+                          <ProductImage src={prod.imageUrl} alt={prod.name} />
+                        </div>
+                        <span className="font-medium text-[#282828] line-clamp-1 max-w-[260px]">
+                          {prod.name}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-xs text-neutral-600 whitespace-nowrap">
+                      {prod.category}
+                    </td>
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      <span className="font-semibold text-[#282828] tabular-nums">
+                        {formatNaira(prod.priceNgn)}
+                      </span>
+                      {prod.comparePriceNgn && prod.comparePriceNgn > prod.priceNgn && (
+                        <span className="ml-2 text-xs text-neutral-400 line-through tabular-nums">
+                          {formatNaira(prod.comparePriceNgn)}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleStock(prod)}
+                        className={`text-xs font-semibold px-2.5 py-1 rounded border cursor-pointer ${
+                          prod.inStock
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                            : 'border-red-200 bg-red-50 text-red-700'
+                        }`}
+                      >
+                        {prod.inStock ? 'In Stock' : 'Sold Out'}
+                      </button>
+                    </td>
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setForm({
+                              id: prod.id,
+                              name: prod.name,
+                              category: prod.category,
+                              description: prod.description,
+                              priceNgn: String(prod.priceNgn),
+                              comparePriceNgn: prod.comparePriceNgn
+                                ? String(prod.comparePriceNgn)
+                                : '',
+                              imageUrl: prod.imageUrl,
+                              badge: prod.badge || '',
+                              inStock: prod.inStock,
+                              featured: prod.featured,
+                              isFlashSale: prod.isFlashSale,
+                              stockCount: String(prod.stockCount),
+                            });
+                            setShowProductForm(true);
+                          }}
+                          aria-label={`Edit ${prod.name}`}
+                          className="rounded p-1.5 text-neutral-500 hover:bg-neutral-100 hover:text-[#F68B1E] cursor-pointer"
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteProduct(prod)}
+                          aria-label={`Delete ${prod.name}`}
+                          className="rounded p-1.5 text-neutral-500 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* TAB 4: SALES OVERVIEW */}
+      {activeTab === 'overview' && (
+        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="rounded-lg bg-white p-6 shadow-sm">
+            <p className="text-xs font-medium text-neutral-500">Total Paid Revenue</p>
+            <p className="mt-2 font-display text-3xl font-bold text-[#F68B1E] tabular-nums">
+              {formatNaira(overview?.totalRevenueNgn ?? 0)}
+            </p>
+            <p className="mt-1 text-xs text-neutral-500 tabular-nums">
+              Across {overview?.paidOrdersCount ?? 0} verified paid orders
+            </p>
+          </div>
+
+          <div className="rounded-lg bg-white p-6 shadow-sm">
+            <p className="text-xs font-medium text-neutral-500">Total Orders</p>
+            <p className="mt-2 font-display text-3xl font-bold text-[#282828] tabular-nums">
+              {overview?.totalOrders ?? 0}
+            </p>
+            <p className="mt-1 text-xs text-neutral-500 tabular-nums">
+              {overview?.pendingDeliveries ?? 0} awaiting delivery completion
+            </p>
+          </div>
+
+          <div className="rounded-lg bg-white p-6 shadow-sm">
+            <p className="text-xs font-medium text-neutral-500">Custom Cake Requests</p>
+            <p className="mt-2 font-display text-3xl font-bold text-[#282828] tabular-nums">
+              {overview?.cakeInquiriesCount ?? 0}
+            </p>
+            <p className="mt-1 text-xs text-neutral-500 tabular-nums">
+              {overview?.newCakeInquiriesCount ?? 0} new awaiting quote
+            </p>
+          </div>
+
+          <div className="rounded-lg bg-white p-6 shadow-sm">
+            <p className="text-xs font-medium text-neutral-500">Products In Stock</p>
+            <p className="mt-2 font-display text-3xl font-bold text-emerald-700 tabular-nums">
+              {overview?.inStockProducts ?? 0}
+            </p>
+            <p className="mt-1 text-xs text-neutral-500 tabular-nums">
+              {overview?.outOfStockProducts ?? 0} marked sold out
+            </p>
+          </div>
+        </section>
+      )}
+
+      {/* Printable Receipt Modal */}
+      {receiptOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <button
+            type="button"
+            aria-label="Close receipt modal"
+            onClick={() => setReceiptOrder(null)}
+            className="no-print absolute inset-0 bg-black/50 backdrop-blur-[1px] cursor-pointer"
+          />
+          <div className="relative z-10 max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-lg bg-white p-4 sm:p-6 shadow-2xl">
+            <div className="no-print mb-3 flex items-center justify-between">
+              <h3 className="font-display text-base font-bold text-[#282828]">
+                Order Receipt — {receiptOrder.trackingId}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setReceiptOrder(null)}
+                aria-label="Close receipt preview"
+                className="rounded-md p-1.5 text-neutral-500 hover:bg-neutral-100 hover:text-[#282828] cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <PrintableReceipt order={receiptOrder} showActions />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,403 @@
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Croissant,
+  Coffee,
+  CakeSlice,
+  Gift,
+  Flame,
+  PackageSearch,
+  MessageCircle,
+  Truck,
+  ArrowRight,
+} from 'lucide-react';
+import { ProductCard } from '../components/ProductCard';
+import { ProductImage } from '../components/ProductImage';
+import { useStore } from '../context/StoreContext';
+import { CATEGORIES, HERO_IMAGES } from '../lib/constants';
+import { buildWhatsAppLink } from '../lib/format';
+import type { Product } from '../lib/types';
+
+const HERO_SLIDES = [
+  {
+    id: 'bakery',
+    image: HERO_IMAGES.bakery,
+    kicker: 'Baked Fresh Every Morning in Auchi',
+    title: 'Golden Bread & Flaky Artisan Pastries',
+    subtitle: 'Soft brioche loaves, crusty sourdough, and warm savory meat pies delivered same-day.',
+    ctaLabel: 'SHOP BAKERY',
+    ctaTo: `/shop?category=${encodeURIComponent('Bakery & Bread')}`,
+  },
+  {
+    id: 'hampers',
+    image: HERO_IMAGES.hampers,
+    kicker: 'Curated Gifts from Local Artisans',
+    title: 'Ribbon-Wrapped Hampers for Every Milestone',
+    subtitle: 'Thoughtful wicker baskets, scented candles, mugs, and gourmet treats packed to impress.',
+    ctaLabel: 'SHOP GIFT HAMPERS',
+    ctaTo: `/shop?category=${encodeURIComponent('Gift Hampers')}`,
+  },
+  {
+    id: 'cake',
+    image: HERO_IMAGES.cake,
+    kicker: 'Made to Order for Your Celebration',
+    title: 'Custom Tiered Cakes & Birthday Creations',
+    subtitle: 'Choose your size, flavor, tiers, and personal inscription for weddings, birthdays, and events.',
+    ctaLabel: 'REQUEST CAKE QUOTE',
+    ctaTo: '/custom-cakes',
+  },
+];
+
+const CATEGORY_CARDS = [
+  {
+    name: 'Bakery & Bread',
+    subtitle: 'Daily fresh loaves',
+    image: HERO_IMAGES.bakery,
+    icon: Croissant,
+  },
+  {
+    name: 'Pastries & Coffee',
+    subtitle: 'Meat pies & lattes',
+    image: HERO_IMAGES.pastries,
+    icon: Coffee,
+  },
+  {
+    name: 'Custom Cakes',
+    subtitle: 'Celebration tiers',
+    image: HERO_IMAGES.cake,
+    icon: CakeSlice,
+  },
+  {
+    name: 'Gift Hampers',
+    subtitle: 'Ribbon-wrapped sets',
+    image: HERO_IMAGES.hampers,
+    icon: Gift,
+  },
+  {
+    name: 'Candles, Mugs & Apparel',
+    subtitle: 'Artisan keepsakes',
+    image: HERO_IMAGES.candlesMugs,
+    icon: Flame,
+  },
+];
+
+const CATEGORY_ICONS: Record<string, typeof Croissant> = {
+  'Bakery & Bread': Croissant,
+  'Pastries & Coffee': Coffee,
+  'Custom Cakes': CakeSlice,
+  'Gift Hampers': Gift,
+  'Candles, Mugs & Apparel': Flame,
+};
+
+export function HomePage() {
+  const { config } = useStore();
+  const [activeSlide, setActiveSlide] = useState(0);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setActiveSlide((prev) => (prev + 1) % HERO_SLIDES.length);
+    }, 6500);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    fetch('/api/products')
+      .then((res) => {
+        if (!res.ok) throw new Error('Unable to load products');
+        return res.json();
+      })
+      .then((data) => {
+        if (active) {
+          setProducts(data.products || []);
+          setError('');
+        }
+      })
+      .catch(() => {
+        if (active) setError('Could not load products right now. Please refresh to try again.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const flashProducts = products.filter((p) => p.isFlashSale).slice(0, 6);
+  const topSellingProducts = products.filter((p) => p.featured).slice(0, 8);
+  const slide = HERO_SLIDES[activeSlide]!;
+
+  return (
+    <div className="mx-auto max-w-[1280px] px-4 py-5 space-y-6">
+      {/* Classic 3-Column E-Commerce Hero Grid */}
+      <section aria-label="Featured collections" className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-stretch">
+        {/* Left Category Sidebar */}
+        <aside className="hidden lg:flex lg:col-span-3 flex-col justify-between rounded-lg bg-white p-3 shadow-sm">
+          <ul className="space-y-1">
+            {CATEGORIES.map((category) => {
+              const Icon = CATEGORY_ICONS[category] || Gift;
+              return (
+                <li key={category}>
+                  <Link
+                    to={`/shop?category=${encodeURIComponent(category)}`}
+                    className="flex items-center gap-3 rounded-md px-3 py-2.5 text-sm font-medium text-[#282828] hover:bg-orange-50 hover:text-[#F68B1E] transition-colors"
+                  >
+                    <Icon className="h-4 w-4 text-neutral-500 shrink-0" />
+                    <span className="truncate">{category}</span>
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+          <div className="mt-3 border-t border-neutral-100 pt-3">
+            <Link
+              to="/shop"
+              className="flex items-center justify-between rounded-md bg-neutral-50 px-3 py-2 text-xs font-semibold text-[#282828] hover:bg-orange-50 hover:text-[#F68B1E] transition-colors"
+            >
+              <span>Browse All Products</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+        </aside>
+
+        {/* Center Promotional Banner Slider */}
+        <div className="relative lg:col-span-6 overflow-hidden rounded-lg bg-[#282828] shadow-sm min-h-[300px] sm:min-h-[360px] flex">
+          <img
+            src={slide.image}
+            alt={slide.title}
+            referrerPolicy="no-referrer"
+            className="absolute inset-0 h-full w-full object-cover transition-opacity duration-500"
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/45 to-black/15" />
+
+          <div className="relative z-10 mt-auto flex flex-col items-start p-6 sm:p-8 max-w-lg">
+            <p className="text-xs font-semibold tracking-wide text-[#FFB870]">
+              {slide.kicker}
+            </p>
+            <h1 className="mt-2 font-display text-2xl sm:text-3xl font-bold leading-tight text-white">
+              {slide.title}
+            </h1>
+            <p className="mt-2 text-sm text-neutral-200 leading-relaxed">
+              {slide.subtitle}
+            </p>
+            <Link
+              to={slide.ctaTo}
+              className="mt-5 inline-flex h-10 items-center justify-center rounded-md bg-[#F68B1E] px-5 text-xs font-semibold tracking-wide text-white shadow-sm hover:bg-[#E0760C] transition-colors whitespace-nowrap"
+            >
+              {slide.ctaLabel}
+            </Link>
+          </div>
+
+          <button
+            type="button"
+            onClick={() =>
+              setActiveSlide((prev) => (prev - 1 + HERO_SLIDES.length) % HERO_SLIDES.length)
+            }
+            aria-label="Previous banner"
+            className="absolute left-3 top-1/2 -translate-y-1/2 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-black/40 text-white hover:bg-black/65 transition-colors cursor-pointer"
+          >
+            <ChevronLeft className="h-5 w-5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSlide((prev) => (prev + 1) % HERO_SLIDES.length)}
+            aria-label="Next banner"
+            className="absolute right-3 top-1/2 -translate-y-1/2 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-black/40 text-white hover:bg-black/65 transition-colors cursor-pointer"
+          >
+            <ChevronRight className="h-5 w-5" />
+          </button>
+
+          <div className="absolute bottom-4 right-5 z-10 flex items-center gap-1.5">
+            {HERO_SLIDES.map((s, idx) => (
+              <button
+                key={s.id}
+                type="button"
+                aria-label={`View slide ${idx + 1}`}
+                onClick={() => setActiveSlide(idx)}
+                className={`h-2 rounded-full transition-all cursor-pointer ${
+                  idx === activeSlide ? 'w-6 bg-[#F68B1E]' : 'w-2 bg-white/60 hover:bg-white'
+                }`}
+              />
+            ))}
+          </div>
+        </div>
+
+        {/* Right Quick-Action Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-1 lg:col-span-3 gap-3">
+          <Link
+            to="/custom-cakes"
+            className="flex flex-1 items-center gap-3.5 rounded-lg bg-white p-4 shadow-sm hover:shadow-md transition-all"
+          >
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-orange-50 text-[#F68B1E]">
+              <CakeSlice className="h-5 w-5" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-[#282828]">Custom Cake Quote</p>
+              <p className="text-xs text-neutral-500">Birthdays &amp; weddings</p>
+            </div>
+          </Link>
+
+          <Link
+            to="/track-order"
+            className="flex flex-1 items-center gap-3.5 rounded-lg bg-white p-4 shadow-sm hover:shadow-md transition-all"
+          >
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-orange-50 text-[#F68B1E]">
+              <PackageSearch className="h-5 w-5" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-[#282828]">Track Your Order</p>
+              <p className="text-xs text-neutral-500">Live status by Order ID</p>
+            </div>
+          </Link>
+
+          <a
+            href={buildWhatsAppLink(
+              config.whatsappNumber,
+              'Hello Hosanna Bakery & Gifted Collections, I want to place an order.',
+            )}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex flex-1 items-center gap-3.5 rounded-lg bg-white p-4 shadow-sm hover:shadow-md transition-all"
+          >
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-emerald-700">
+              <MessageCircle className="h-5 w-5" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-[#282828]">Chat on WhatsApp</p>
+              <p className="text-xs text-neutral-500">Direct Auchi order line</p>
+            </div>
+          </a>
+
+          <div className="hidden lg:flex items-center gap-3 rounded-lg bg-[#282828] px-4 py-3.5 text-white shadow-sm">
+            <Truck className="h-5 w-5 text-[#F68B1E] shrink-0" />
+            <div className="min-w-0">
+              <p className="text-xs font-semibold">Same-Day Auchi Dispatch</p>
+              <p className="text-[11px] text-neutral-300">1–3 days interstate delivery</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {error && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          {error}
+        </div>
+      )}
+
+      {/* Flash Sales / Today's Fresh Bakes */}
+      <section className="overflow-hidden rounded-lg bg-white shadow-sm">
+        <div className="flex items-center justify-between bg-[#F68B1E] px-5 py-3 text-white">
+          <div>
+            <h2 className="font-display text-base sm:text-lg font-bold">
+              Today&apos;s Fresh Bakes &amp; Flash Deals
+            </h2>
+          </div>
+          <Link
+            to="/shop"
+            className="inline-flex items-center gap-1 text-xs font-semibold tracking-wide hover:underline whitespace-nowrap shrink-0"
+          >
+            <span>SEE ALL</span>
+            <ChevronRight className="h-4 w-4" />
+          </Link>
+        </div>
+
+        <div className="p-4">
+          {loading ? (
+            <div className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-4">
+              {[0, 1, 2, 3].map((i) => (
+                <div key={i} className="h-72 animate-pulse rounded-lg bg-neutral-100" />
+              ))}
+            </div>
+          ) : (
+            <div className="flex gap-4 overflow-x-auto pb-2 hide-scrollbar snap-x snap-mandatory">
+              {flashProducts.map((product) => (
+                <div
+                  key={product.id}
+                  className="w-[230px] sm:w-[250px] shrink-0 snap-start"
+                >
+                  <ProductCard product={product} />
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Category Showcase Grid */}
+      <section className="rounded-lg bg-white p-5 shadow-sm">
+        <div className="mb-4 flex items-center justify-between">
+          <h2 className="font-display text-lg font-bold text-[#282828]">
+            Shop by Category
+          </h2>
+          <Link
+            to="/shop"
+            className="text-xs font-semibold text-[#F68B1E] hover:underline whitespace-nowrap"
+          >
+            View All &rarr;
+          </Link>
+        </div>
+
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
+          {CATEGORY_CARDS.map((cat) => (
+            <Link
+              key={cat.name}
+              to={`/shop?category=${encodeURIComponent(cat.name)}`}
+              className="group overflow-hidden rounded-lg border border-neutral-100 bg-white hover:shadow-md hover:-translate-y-0.5 transition-all"
+            >
+              <div className="aspect-[4/3] overflow-hidden bg-neutral-100">
+                <ProductImage
+                  src={cat.image}
+                  alt={cat.name}
+                  className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                />
+              </div>
+              <div className="p-3 text-center">
+                <p className="text-sm font-semibold text-[#282828] truncate">
+                  {cat.name}
+                </p>
+                <p className="mt-0.5 text-xs text-neutral-500">{cat.subtitle}</p>
+              </div>
+            </Link>
+          ))}
+        </div>
+      </section>
+
+      {/* Top Selling Gifts & Pastries */}
+      <section className="rounded-lg bg-white p-5 shadow-sm">
+        <div className="mb-4 flex items-center justify-between">
+          <h2 className="font-display text-lg font-bold text-[#282828]">
+            Top Selling Gifts &amp; Pastries
+          </h2>
+          <Link
+            to="/shop"
+            className="inline-flex items-center gap-1 text-xs font-semibold text-[#F68B1E] hover:underline whitespace-nowrap"
+          >
+            <span>Explore Catalog</span>
+            <ChevronRight className="h-4 w-4" />
+          </Link>
+        </div>
+
+        {loading ? (
+          <div className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-4">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="h-72 animate-pulse rounded-lg bg-neutral-100" />
+            ))}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+            {topSellingProducts.map((product) => (
+              <ProductCard key={product.id} product={product} />
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

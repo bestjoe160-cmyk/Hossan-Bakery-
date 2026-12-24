@@ -1,0 +1,1571 @@
+import express, { type Request, type Response } from 'express';
+import dotenv from 'dotenv';
+import path from 'path';
+import crypto from 'crypto';
+import { desc, eq, ilike, or, and, gte, lte, asc, count } from 'drizzle-orm';
+import { z } from 'zod';
+import { db } from './src/db/index.ts';
+import {
+  products,
+  orders,
+  cakeInquiries,
+  contactMessages,
+  newsletterSubscribers,
+  mediaUploads,
+  type ProductRow,
+  type OrderRow,
+} from './src/db/schema.ts';
+import { STARTER_PRODUCTS } from './src/db/seed-data.ts';
+import {
+  requireAdmin,
+  getEnvAdminPassword,
+  getStoredAdminHash,
+  saveInitialAdminPassword,
+  verifyEnvPassword,
+  verifyPasswordHash,
+  issueAdminToken,
+  revokeAdminToken,
+  type AuthRequest,
+} from './src/middleware/auth.ts';
+import {
+  formatSupabaseError,
+  getSupabaseAnonClient,
+  isSupabaseAuthError,
+  markSupabaseAdminRejected,
+  resolveSupabaseAdminClient,
+  serializeSupabaseCakeInquiry,
+  serializeSupabaseContactMessage,
+  serializeSupabaseOrder,
+  serializeSupabaseProduct,
+  type SupabaseCakeInquiryRow,
+  type SupabaseContactMessageRow,
+  type SupabaseOrderRow,
+  type SupabaseProductRow,
+} from './src/lib/supabaseServer.ts';
+
+dotenv.config();
+
+const app = express();
+const PORT = Number(process.env['PORT'] || 3000);
+const isProduction = process.env['NODE_ENV'] === 'production';
+
+app.disable('x-powered-by');
+app.set('trust proxy', true);
+app.use(express.json({ limit: '5mb' }));
+
+const DELIVERY_FEES: Record<string, number> = {
+  pickup: 0,
+  auchi_dispatch: 1500,
+  interstate: 4500,
+};
+
+const VALID_CATEGORIES = [
+  'Bakery & Bread',
+  'Pastries & Coffee',
+  'Custom Cakes',
+  'Gift Hampers',
+  'Candles, Mugs & Apparel',
+] as const;
+
+const VALID_TRACKING_STATUSES = [
+  'Pending',
+  'Confirmed',
+  'Out for Delivery',
+  'Delivered',
+] as const;
+
+const VALID_PAYMENT_STATUSES = [
+  'Paid',
+  'Pending WhatsApp Confirmation',
+  'Awaiting Transfer',
+  'Awaiting Payment',
+] as const;
+
+const VALID_INQUIRY_STATUSES = ['New', 'Quoted', 'Confirmed', 'Completed'] as const;
+
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
+
+let seedPromise: Promise<void> | null = null;
+
+async function ensureProductsSeeded(): Promise<void> {
+  if (seedPromise) {
+    return seedPromise;
+  }
+  seedPromise = (async () => {
+    try {
+      const existing = await db.select({ total: count() }).from(products);
+      const total = Number(existing[0]?.total ?? 0);
+      if (total === 0) {
+        await db
+          .insert(products)
+          .values(STARTER_PRODUCTS)
+          .onConflictDoNothing();
+      }
+    } catch (error) {
+      seedPromise = null;
+      console.error('Database seed check failed:', error);
+      throw new Error('Failed to load catalog data.', { cause: error });
+    }
+  })();
+  return seedPromise;
+}
+
+function serializeProduct(row: ProductRow) {
+  let galleryUrls: string[] = [];
+  try {
+    const parsed = JSON.parse(row.galleryUrls);
+    if (Array.isArray(parsed)) {
+      galleryUrls = parsed.filter((u): u is string => typeof u === 'string');
+    }
+  } catch {
+    galleryUrls = [];
+  }
+  if (!galleryUrls.includes(row.imageUrl)) {
+    galleryUrls.unshift(row.imageUrl);
+  }
+  return {
+    id: row.id,
+    slug: row.slug,
+    name: row.name,
+    category: row.category,
+    description: row.description,
+    priceNgn: row.priceNgn,
+    comparePriceNgn: row.comparePriceNgn,
+    imageUrl: row.imageUrl,
+    galleryUrls,
+    badge: row.badge,
+    inStock: row.inStock,
+    featured: row.featured,
+    isFlashSale: row.isFlashSale,
+    stockCount: row.stockCount,
+    deliveryEstimate: row.deliveryEstimate,
+    createdAt: row.createdAt ? row.createdAt.toISOString() : null,
+  };
+}
+
+function serializeOrder(row: OrderRow) {
+  let items: unknown[] = [];
+  try {
+    const parsed = JSON.parse(row.itemsJson);
+    if (Array.isArray(parsed)) items = parsed;
+  } catch {
+    items = [];
+  }
+  return {
+    id: row.id,
+    trackingId: row.trackingId,
+    customerName: row.customerName,
+    customerEmail: row.customerEmail,
+    customerPhone: row.customerPhone,
+    deliveryMethod: row.deliveryMethod,
+    deliveryAddress: row.deliveryAddress,
+    giftNote: row.giftNote,
+    items,
+    subtotalNgn: row.subtotalNgn,
+    deliveryFeeNgn: row.deliveryFeeNgn,
+    totalNgn: row.totalNgn,
+    paymentMethod: row.paymentMethod,
+    paymentStatus: row.paymentStatus,
+    paymentReference: row.paymentReference,
+    trackingStatus: row.trackingStatus,
+    createdAt: row.createdAt ? row.createdAt.toISOString() : null,
+  };
+}
+
+function generateTrackingId(): string {
+  const num = crypto.randomInt(1000, 9999);
+  const suffix = crypto.randomBytes(1).toString('hex').toUpperCase();
+  return `HSN-${num}${suffix}`;
+}
+
+function generateCakeRef(): string {
+  const num = crypto.randomInt(100, 999);
+  return `CAKE-${num}${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
+}
+
+function slugify(text: string): string {
+  const base = text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  return `${base || 'item'}-${crypto.randomBytes(2).toString('hex')}`;
+}
+
+function normalizePhoneTail(phone: string): string {
+  return phone.replace(/\D/g, '').slice(-10);
+}
+
+function sanitizePostgrestSearch(raw: string): string {
+  return raw.replace(/[(),.%*"'\\]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+// ---------- Public Endpoints ----------
+
+app.get('/api/keep-alive', async (_req: Request, res: Response) => {
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    const sb = sbAdmin || getSupabaseAnonClient();
+    if (sb) {
+      const { error } = await sb.from('products').select('id').limit(1);
+      if (error) {
+        if (sb === sbAdmin && isSupabaseAuthError(error)) {
+          markSupabaseAdminRejected(error);
+          const anon = getSupabaseAnonClient();
+          if (anon) {
+            const { error: anonErr } = await anon.from('products').select('id').limit(1);
+            if (!anonErr) {
+              res.status(200).json({ status: 'alive' });
+              return;
+            }
+          }
+        }
+        throw error;
+      }
+      res.status(200).json({ status: 'alive' });
+      return;
+    }
+    await db.select({ id: products.id }).from(products).limit(1);
+    res.status(200).json({ status: 'alive' });
+  } catch (error) {
+    console.error('Keep-alive check failed:', formatSupabaseError(error));
+    res.status(503).json({ status: 'unavailable' });
+  }
+});
+
+app.get('/api/config', async (_req: Request, res: Response) => {
+  const sbAdmin = await resolveSupabaseAdminClient();
+  const supabaseMode = sbAdmin
+    ? 'service_role'
+    : getSupabaseAnonClient()
+      ? 'anon'
+      : 'disabled';
+  res.json({
+    whatsappNumber: (process.env['VITE_WHATSAPP_NUMBER'] || '2347047125868').replace(
+      /\D/g,
+      '',
+    ),
+    storePhone: process.env['VITE_STORE_PHONE'] || '+234 802 655 3251',
+    supabaseConfigured: supabaseMode !== 'disabled',
+    supabaseMode,
+  });
+});
+
+app.get('/api/media/:id', async (req: Request, res: Response) => {
+  const mediaId = Number(req.params['id']);
+  if (!Number.isInteger(mediaId) || mediaId <= 0) {
+    res.status(400).send('Invalid media ID');
+    return;
+  }
+  try {
+    const sb = (await resolveSupabaseAdminClient()) || getSupabaseAnonClient();
+    if (sb) {
+      const { data: sbMedia } = await sb
+        .from('media_uploads')
+        .select('mime_type,data_base64')
+        .eq('id', mediaId)
+        .maybeSingle();
+      if (sbMedia && ALLOWED_IMAGE_MIMES.has(sbMedia.mime_type)) {
+        const buf = Buffer.from(sbMedia.data_base64, 'base64');
+        res.setHeader('Content-Type', sbMedia.mime_type);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        res.send(buf);
+        return;
+      }
+    }
+    const rows = await db
+      .select()
+      .from(mediaUploads)
+      .where(eq(mediaUploads.id, mediaId))
+      .limit(1);
+    const media = rows[0];
+    if (!media || !ALLOWED_IMAGE_MIMES.has(media.mimeType)) {
+      res.status(404).send('Image not found');
+      return;
+    }
+    const buf = Buffer.from(media.dataBase64, 'base64');
+    res.setHeader('Content-Type', media.mimeType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.send(buf);
+  } catch (error) {
+    console.error('Media fetch error:', error);
+    res.status(500).send('Unable to load image');
+  }
+});
+
+app.get('/api/products', async (req: Request, res: Response) => {
+  try {
+    const category = typeof req.query['category'] === 'string' ? req.query['category'].trim() : '';
+    const search = typeof req.query['search'] === 'string' ? req.query['search'].trim() : '';
+    const sort = typeof req.query['sort'] === 'string' ? req.query['sort'].trim() : 'newest';
+    const inStockOnly = req.query['inStockOnly'] === 'true';
+    const flashOnly = req.query['flash'] === 'true';
+    const featuredOnly = req.query['featured'] === 'true';
+    const minPrice = req.query['minPrice'] ? Number(req.query['minPrice']) : null;
+    const maxPrice = req.query['maxPrice'] ? Number(req.query['maxPrice']) : null;
+
+    const sbAdmin = await resolveSupabaseAdminClient();
+    const sb = sbAdmin || getSupabaseAnonClient();
+    if (sb) {
+      const runProductsQuery = async (client: typeof sb) => {
+        let query = client.from('products').select('*');
+        if (category && category !== 'All Products') {
+          query = query.eq('category', category);
+        }
+        if (search) {
+          const cleanSearch = sanitizePostgrestSearch(search);
+          if (cleanSearch) {
+            query = query.or(
+              `name.ilike.%${cleanSearch}%,category.ilike.%${cleanSearch}%,description.ilike.%${cleanSearch}%`,
+            );
+          }
+        }
+        if (inStockOnly) {
+          query = query.eq('in_stock', true);
+        }
+        if (flashOnly) {
+          query = query.eq('is_flash_sale', true);
+        }
+        if (featuredOnly) {
+          query = query.eq('featured', true);
+        }
+        if (minPrice !== null && Number.isFinite(minPrice) && minPrice >= 0) {
+          query = query.gte('price_ngn', Math.round(minPrice));
+        }
+        if (maxPrice !== null && Number.isFinite(maxPrice) && maxPrice > 0) {
+          query = query.lte('price_ngn', Math.round(maxPrice));
+        }
+        if (sort === 'price_asc') {
+          query = query.order('price_ngn', { ascending: true });
+        } else if (sort === 'price_desc') {
+          query = query.order('price_ngn', { ascending: false });
+        } else {
+          query = query.order('id', { ascending: false });
+        }
+        return query;
+      };
+
+      let { data, error } = await runProductsQuery(sb);
+      if (error && sb === sbAdmin && isSupabaseAuthError(error)) {
+        markSupabaseAdminRejected(error);
+        const anon = getSupabaseAnonClient();
+        if (anon) {
+          const retried = await runProductsQuery(anon);
+          data = retried.data;
+          error = retried.error;
+        }
+      }
+      if (!error && Array.isArray(data)) {
+        res.json({
+          products: (data as SupabaseProductRow[]).map(serializeSupabaseProduct),
+        });
+        return;
+      }
+      console.error(
+        'Supabase products query error, falling back to local DB:',
+        formatSupabaseError(error),
+      );
+    }
+
+    await ensureProductsSeeded();
+
+    const conditions = [];
+    if (category && category !== 'All Products') {
+      conditions.push(eq(products.category, category));
+    }
+    if (search) {
+      const pattern = `%${search}%`;
+      conditions.push(
+        or(
+          ilike(products.name, pattern),
+          ilike(products.category, pattern),
+          ilike(products.description, pattern),
+        ),
+      );
+    }
+    if (inStockOnly) {
+      conditions.push(eq(products.inStock, true));
+    }
+    if (flashOnly) {
+      conditions.push(eq(products.isFlashSale, true));
+    }
+    if (featuredOnly) {
+      conditions.push(eq(products.featured, true));
+    }
+    if (minPrice !== null && Number.isFinite(minPrice) && minPrice >= 0) {
+      conditions.push(gte(products.priceNgn, Math.round(minPrice)));
+    }
+    if (maxPrice !== null && Number.isFinite(maxPrice) && maxPrice > 0) {
+      conditions.push(lte(products.priceNgn, Math.round(maxPrice)));
+    }
+
+    const orderByClause =
+      sort === 'price_asc'
+        ? asc(products.priceNgn)
+        : sort === 'price_desc'
+          ? desc(products.priceNgn)
+          : desc(products.id);
+
+    const rows =
+      conditions.length > 0
+        ? await db
+            .select()
+            .from(products)
+            .where(and(...conditions))
+            .orderBy(orderByClause)
+        : await db.select().from(products).orderBy(orderByClause);
+
+    res.json({ products: rows.map(serializeProduct) });
+  } catch (error) {
+    console.error('Failed to fetch products:', error);
+    res.status(500).json({ error: 'Unable to load products right now.' });
+  }
+});
+
+app.get('/api/products/:idOrSlug', async (req: Request, res: Response) => {
+  try {
+    const raw = (req.params['idOrSlug'] || '').trim();
+    if (!raw) {
+      res.status(400).json({ error: 'Product identifier is required.' });
+      return;
+    }
+
+    const numericId = Number(raw);
+    const isNumericId =
+      Number.isInteger(numericId) && numericId > 0 && String(numericId) === raw;
+
+    const sbAdmin = await resolveSupabaseAdminClient();
+    const sb = sbAdmin || getSupabaseAnonClient();
+    if (sb) {
+      const fetchDetail = (client: typeof sb) =>
+        isNumericId
+          ? client.from('products').select('*').eq('id', numericId).maybeSingle()
+          : client.from('products').select('*').eq('slug', raw).maybeSingle();
+      let { data, error } = await fetchDetail(sb);
+      if (error && sb === sbAdmin && isSupabaseAuthError(error)) {
+        markSupabaseAdminRejected(error);
+        const anon = getSupabaseAnonClient();
+        if (anon) {
+          const retried = await fetchDetail(anon);
+          data = retried.data;
+          error = retried.error;
+        }
+      }
+      if (!error && data) {
+        res.json({ product: serializeSupabaseProduct(data as SupabaseProductRow) });
+        return;
+      }
+      if (!error && !data) {
+        res.status(404).json({ error: 'Product not found.' });
+        return;
+      }
+      console.error(
+        'Supabase product detail error, falling back to local DB:',
+        formatSupabaseError(error),
+      );
+    }
+
+    await ensureProductsSeeded();
+    const rows = isNumericId
+      ? await db.select().from(products).where(eq(products.id, numericId)).limit(1)
+      : await db.select().from(products).where(eq(products.slug, raw)).limit(1);
+
+    const product = rows[0];
+    if (!product) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+
+    res.json({ product: serializeProduct(product) });
+  } catch (error) {
+    console.error('Failed to fetch product detail:', error);
+    res.status(500).json({ error: 'Unable to load product details.' });
+  }
+});
+
+const createOrderSchema = z.object({
+  customerName: z.string().trim().min(2).max(120),
+  customerEmail: z.string().trim().email().max(160).or(z.literal('')).default(''),
+  customerPhone: z.string().trim().min(7).max(25),
+  deliveryMethod: z.enum(['pickup', 'auchi_dispatch', 'interstate']),
+  deliveryAddress: z.string().trim().max(300).default(''),
+  giftNote: z.string().trim().max(400).default(''),
+  paymentMethod: z.literal('whatsapp_transfer').default('whatsapp_transfer'),
+  items: z
+    .array(
+      z.object({
+        productId: z.number().int().positive(),
+        quantity: z.number().int().min(1).max(50),
+      }),
+    )
+    .min(1)
+    .max(30),
+});
+
+app.post('/api/orders', async (req: Request, res: Response) => {
+  const parsed = createOrderSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: 'Please check your name, phone number, delivery option, and cart items.',
+    });
+    return;
+  }
+
+  const input = parsed.data;
+  if (input.deliveryMethod !== 'pickup' && input.deliveryAddress.trim().length < 5) {
+    res.status(400).json({
+      error: 'Please provide your delivery address for dispatch or interstate shipping.',
+    });
+    return;
+  }
+
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    const sbRead = sbAdmin || getSupabaseAnonClient();
+
+    // Compute authoritative totals strictly from the database
+    const itemSummaries: Array<{
+      productId: number;
+      name: string;
+      priceNgn: number;
+      quantity: number;
+      imageUrl: string;
+    }> = [];
+    let subtotalNgn = 0;
+
+    for (const item of input.items) {
+      let prod: {
+        id: number;
+        name: string;
+        priceNgn: number;
+        inStock: boolean;
+        imageUrl: string;
+      } | null = null;
+
+      if (sbRead) {
+        const { data: sbProd, error: sbErr } = await sbRead
+          .from('products')
+          .select('id,name,price_ngn,in_stock,image_url')
+          .eq('id', item.productId)
+          .maybeSingle();
+        if (!sbErr && sbProd) {
+          prod = {
+            id: sbProd.id,
+            name: sbProd.name,
+            priceNgn: sbProd.price_ngn,
+            inStock: sbProd.in_stock,
+            imageUrl: sbProd.image_url,
+          };
+        }
+      }
+
+      if (!prod && !sbAdmin) {
+        await ensureProductsSeeded();
+        const [dbProd] = await db
+          .select()
+          .from(products)
+          .where(eq(products.id, item.productId))
+          .limit(1);
+        if (dbProd) {
+          prod = {
+            id: dbProd.id,
+            name: dbProd.name,
+            priceNgn: dbProd.priceNgn,
+            inStock: dbProd.inStock,
+            imageUrl: dbProd.imageUrl,
+          };
+        }
+      }
+
+      if (!prod) {
+        res.status(400).json({ error: 'One of the items in your cart is no longer available.' });
+        return;
+      }
+      if (!prod.inStock) {
+        res.status(400).json({ error: `${prod.name} is currently out of stock.` });
+        return;
+      }
+
+      const lineTotal = prod.priceNgn * item.quantity;
+      subtotalNgn += lineTotal;
+      itemSummaries.push({
+        productId: prod.id,
+        name: prod.name,
+        priceNgn: prod.priceNgn,
+        quantity: item.quantity,
+        imageUrl: prod.imageUrl,
+      });
+    }
+
+    const deliveryFeeNgn = DELIVERY_FEES[input.deliveryMethod] ?? 1500;
+    const totalNgn = subtotalNgn + deliveryFeeNgn;
+    const trackingId = generateTrackingId();
+    const paymentStatus = 'Pending WhatsApp Confirmation';
+
+    if (sbAdmin) {
+      const { data: created, error } = await sbAdmin
+        .from('orders')
+        .insert({
+          tracking_id: trackingId,
+          customer_name: input.customerName,
+          customer_email: input.customerEmail,
+          customer_phone: input.customerPhone,
+          delivery_method: input.deliveryMethod,
+          delivery_address: input.deliveryAddress,
+          gift_note: input.giftNote,
+          items_json: JSON.stringify(itemSummaries),
+          subtotal_ngn: subtotalNgn,
+          delivery_fee_ngn: deliveryFeeNgn,
+          total_ngn: totalNgn,
+          payment_method: input.paymentMethod,
+          payment_status: paymentStatus,
+          payment_reference: '',
+          tracking_status: 'Pending',
+        })
+        .select('*')
+        .single();
+      if (error || !created) throw error || new Error('Order insert failed.');
+      res.status(201).json({ order: serializeSupabaseOrder(created as SupabaseOrderRow) });
+      return;
+    }
+
+    const [created] = await db
+      .insert(orders)
+      .values({
+        trackingId,
+        customerName: input.customerName,
+        customerEmail: input.customerEmail,
+        customerPhone: input.customerPhone,
+        deliveryMethod: input.deliveryMethod,
+        deliveryAddress: input.deliveryAddress,
+        giftNote: input.giftNote,
+        itemsJson: JSON.stringify(itemSummaries),
+        subtotalNgn,
+        deliveryFeeNgn,
+        totalNgn,
+        paymentMethod: input.paymentMethod,
+        paymentStatus,
+        paymentReference: '',
+        trackingStatus: 'Pending',
+      })
+      .returning();
+
+    res.status(201).json({ order: serializeOrder(created!) });
+  } catch (error) {
+    console.error('Failed to create order:', error);
+    res.status(500).json({ error: 'Could not place your order right now. Please try again.' });
+  }
+});
+
+const trackOrderSchema = z.object({
+  trackingId: z.string().trim().min(4).max(32),
+  phone: z.string().trim().min(7).max(25),
+});
+
+app.post('/api/track-order', async (req: Request, res: Response) => {
+  const parsed = trackOrderSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Enter both your Order ID (e.g., HSN-1042) and phone number.' });
+    return;
+  }
+
+  try {
+    const cleanId = parsed.data.trackingId.toUpperCase();
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      const { data: order, error } = await sbAdmin
+        .from('orders')
+        .select('*')
+        .eq('tracking_id', cleanId)
+        .maybeSingle();
+      if (error) throw error;
+      if (!order) {
+        res.status(404).json({
+          error: 'No order found matching that Order ID and phone number.',
+        });
+        return;
+      }
+      const inputTail = normalizePhoneTail(parsed.data.phone);
+      const storedTail = normalizePhoneTail(order.customer_phone || '');
+      if (!inputTail || inputTail !== storedTail) {
+        res.status(404).json({
+          error: 'No order found matching that Order ID and phone number.',
+        });
+        return;
+      }
+      res.json({ order: serializeSupabaseOrder(order as SupabaseOrderRow) });
+      return;
+    }
+
+    const [order] = await db
+      .select()
+      .from(orders)
+      .where(eq(orders.trackingId, cleanId))
+      .limit(1);
+
+    if (!order) {
+      res.status(404).json({
+        error: 'No order found matching that Order ID and phone number.',
+      });
+      return;
+    }
+
+    const inputTail = normalizePhoneTail(parsed.data.phone);
+    const storedTail = normalizePhoneTail(order.customerPhone);
+
+    if (!inputTail || inputTail !== storedTail) {
+      res.status(404).json({
+        error: 'No order found matching that Order ID and phone number.',
+      });
+      return;
+    }
+
+    res.json({ order: serializeOrder(order) });
+  } catch (error) {
+    console.error('Track order failed:', error);
+    res.status(500).json({ error: 'Unable to track your order right now.' });
+  }
+});
+
+const cakeInquirySchema = z.object({
+  customerName: z.string().trim().min(2).max(120),
+  customerPhone: z.string().trim().min(7).max(25),
+  customerEmail: z.string().trim().email().max(160).or(z.literal('')).default(''),
+  size: z.string().trim().min(2).max(80),
+  flavor: z.string().trim().min(2).max(100),
+  tiers: z.number().int().min(1).max(5),
+  inscription: z.string().trim().max(120).default(''),
+  eventDate: z.string().trim().min(4).max(40),
+  fulfillmentDate: z.string().trim().min(4).max(40),
+  fulfillmentType: z.enum(['pickup', 'delivery']).default('pickup'),
+  notes: z.string().trim().max(600).default(''),
+});
+
+app.post('/api/cake-inquiries', async (req: Request, res: Response) => {
+  const parsed = cakeInquirySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Please complete all required cake order fields.' });
+    return;
+  }
+
+  try {
+    const referenceCode = generateCakeRef();
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      const { data: created, error } = await sbAdmin
+        .from('cake_inquiries')
+        .insert({
+          reference_code: referenceCode,
+          customer_name: parsed.data.customerName,
+          customer_phone: parsed.data.customerPhone,
+          customer_email: parsed.data.customerEmail,
+          size: parsed.data.size,
+          flavor: parsed.data.flavor,
+          tiers: parsed.data.tiers,
+          inscription: parsed.data.inscription,
+          event_date: parsed.data.eventDate,
+          fulfillment_date: parsed.data.fulfillmentDate,
+          fulfillment_type: parsed.data.fulfillmentType,
+          notes: parsed.data.notes,
+          status: 'New',
+        })
+        .select('*')
+        .single();
+      if (error || !created) throw error || new Error('Cake inquiry insert failed.');
+      res.status(201).json({
+        inquiry: serializeSupabaseCakeInquiry(created as SupabaseCakeInquiryRow),
+      });
+      return;
+    }
+
+    const [created] = await db
+      .insert(cakeInquiries)
+      .values({
+        referenceCode,
+        ...parsed.data,
+        status: 'New',
+      })
+      .returning();
+
+    res.status(201).json({
+      inquiry: {
+        ...created!,
+        createdAt: created?.createdAt ? created.createdAt.toISOString() : null,
+      },
+    });
+  } catch (error) {
+    console.error('Failed to submit cake inquiry:', error);
+    res.status(500).json({ error: 'Unable to submit your custom cake request right now.' });
+  }
+});
+
+const contactSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  email: z.string().trim().email().max(160),
+  phone: z.string().trim().max(25).default(''),
+  subject: z.string().trim().min(2).max(140).default('General Inquiry'),
+  message: z.string().trim().min(5).max(1200),
+});
+
+app.post('/api/contact', async (req: Request, res: Response) => {
+  const parsed = contactSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Please enter a valid name, email, and message.' });
+    return;
+  }
+
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      const { data: created, error } = await sbAdmin
+        .from('contact_messages')
+        .insert(parsed.data)
+        .select('id')
+        .single();
+      if (error) throw error;
+      res.status(201).json({ ok: true, id: created?.id });
+      return;
+    }
+    const [created] = await db.insert(contactMessages).values(parsed.data).returning();
+    res.status(201).json({ ok: true, id: created?.id });
+  } catch (error) {
+    console.error('Failed to save contact message:', error);
+    res.status(500).json({ error: 'Unable to send your message right now.' });
+  }
+});
+
+const newsletterSchema = z.object({
+  email: z.string().trim().email().max(160),
+});
+
+app.post('/api/newsletter', async (req: Request, res: Response) => {
+  const parsed = newsletterSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Please enter a valid email address.' });
+    return;
+  }
+  try {
+    const normalizedEmail = parsed.data.email.toLowerCase();
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      const { error } = await sbAdmin
+        .from('newsletter_subscribers')
+        .upsert({ email: normalizedEmail }, { onConflict: 'email', ignoreDuplicates: true });
+      if (error) throw error;
+      res.status(201).json({ ok: true });
+      return;
+    }
+    await db
+      .insert(newsletterSubscribers)
+      .values({ email: normalizedEmail })
+      .onConflictDoNothing();
+    res.status(201).json({ ok: true });
+  } catch (error) {
+    console.error('Newsletter signup failed:', error);
+    res.status(500).json({ error: 'Could not subscribe right now.' });
+  }
+});
+
+// ---------- Password-Only Admin Auth Endpoints ----------
+
+const adminPasswordSchema = z.object({
+  password: z.string().min(6, 'Password must be at least 6 characters.').max(128),
+});
+
+app.get('/api/admin/auth-status', async (_req: Request, res: Response) => {
+  try {
+    const envConfigured = getEnvAdminPassword().length > 0;
+    const storedHash = envConfigured ? 'env' : await getStoredAdminHash();
+    res.json({
+      needsSetup: !envConfigured && !storedHash,
+      envConfigured,
+    });
+  } catch (error) {
+    console.error('Admin auth status check failed:', error);
+    res.status(500).json({ error: 'Unable to check admin status.' });
+  }
+});
+
+app.post('/api/admin/setup', async (req: Request, res: Response) => {
+  const parsed = adminPasswordSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Please choose a password with at least 6 characters.' });
+    return;
+  }
+
+  try {
+    if (getEnvAdminPassword().length > 0) {
+      res.status(409).json({
+        error: 'An admin password is already configured in server environment settings.',
+      });
+      return;
+    }
+
+    const saved = await saveInitialAdminPassword(parsed.data.password);
+    if (!saved) {
+      res.status(409).json({
+        error: 'Admin password has already been claimed. Please sign in with your password.',
+      });
+      return;
+    }
+
+    const { token, exp } = issueAdminToken();
+    res.status(201).json({ token, exp });
+  } catch (error) {
+    console.error('Admin setup failed:', error);
+    res.status(500).json({ error: 'Could not save the admin password. Please try again.' });
+  }
+});
+
+app.post('/api/admin/login', async (req: Request, res: Response) => {
+  const parsed = adminPasswordSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Please enter the admin password.' });
+    return;
+  }
+
+  try {
+    const envPass = getEnvAdminPassword();
+    let valid = false;
+
+    if (envPass.length > 0) {
+      valid = verifyEnvPassword(parsed.data.password, envPass);
+    } else {
+      const storedHash = await getStoredAdminHash();
+      if (!storedHash) {
+        res.status(409).json({
+          error: 'No admin password has been set yet. Please set one first.',
+          needsSetup: true,
+        });
+        return;
+      }
+      valid = verifyPasswordHash(parsed.data.password, storedHash);
+    }
+
+    if (!valid) {
+      res.status(401).json({ error: 'Incorrect password. Please try again.' });
+      return;
+    }
+
+    const { token, exp } = issueAdminToken();
+    res.json({ token, exp });
+  } catch (error) {
+    console.error('Admin login failed:', error);
+    res.status(500).json({ error: 'Unable to verify password right now.' });
+  }
+});
+
+app.post('/api/admin/logout', (req: Request, res: Response) => {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    revokeAdminToken(authHeader.slice('Bearer '.length).trim());
+  }
+  res.json({ ok: true });
+});
+
+// ---------- Protected Admin Endpoints ----------
+
+app.get('/api/admin/me', requireAdmin, (_req: AuthRequest, res: Response) => {
+  res.json({ role: 'admin' });
+});
+
+app.get('/api/admin/overview', requireAdmin, async (_req: AuthRequest, res: Response) => {
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      const [ordRes, inqRes, prodRes] = await Promise.all([
+        sbAdmin.from('orders').select('payment_status,total_ngn,tracking_status'),
+        sbAdmin.from('cake_inquiries').select('status'),
+        sbAdmin.from('products').select('in_stock'),
+      ]);
+      if (ordRes.error) throw ordRes.error;
+      if (inqRes.error) throw inqRes.error;
+      if (prodRes.error) throw prodRes.error;
+
+      const allOrders = ordRes.data || [];
+      const allInquiries = inqRes.data || [];
+      const allProducts = prodRes.data || [];
+
+      const paidOrders = allOrders.filter((o) => o.payment_status === 'Paid');
+      const totalRevenueNgn = paidOrders.reduce((acc, o) => acc + (o.total_ngn || 0), 0);
+      const pendingDeliveries = allOrders.filter(
+        (o) => o.tracking_status !== 'Delivered',
+      ).length;
+      const newCakeInquiriesCount = allInquiries.filter((i) => i.status === 'New').length;
+      const inStockProducts = allProducts.filter((p) => p.in_stock).length;
+      const outOfStockProducts = allProducts.filter((p) => !p.in_stock).length;
+
+      res.json({
+        overview: {
+          totalRevenueNgn,
+          paidOrdersCount: paidOrders.length,
+          totalOrders: allOrders.length,
+          pendingDeliveries,
+          cakeInquiriesCount: allInquiries.length,
+          newCakeInquiriesCount,
+          inStockProducts,
+          outOfStockProducts,
+        },
+      });
+      return;
+    }
+
+    await ensureProductsSeeded();
+    const [allOrders, allInquiries, allProducts] = await Promise.all([
+      db.select().from(orders),
+      db.select().from(cakeInquiries),
+      db.select().from(products),
+    ]);
+
+    const paidOrders = allOrders.filter((o) => o.paymentStatus === 'Paid');
+    const totalRevenueNgn = paidOrders.reduce((acc, o) => acc + o.totalNgn, 0);
+    const pendingDeliveries = allOrders.filter(
+      (o) => o.trackingStatus !== 'Delivered',
+    ).length;
+    const newCakeInquiriesCount = allInquiries.filter((i) => i.status === 'New').length;
+    const inStockProducts = allProducts.filter((p) => p.inStock).length;
+    const outOfStockProducts = allProducts.filter((p) => !p.inStock).length;
+
+    res.json({
+      overview: {
+        totalRevenueNgn,
+        paidOrdersCount: paidOrders.length,
+        totalOrders: allOrders.length,
+        pendingDeliveries,
+        cakeInquiriesCount: allInquiries.length,
+        newCakeInquiriesCount,
+        inStockProducts,
+        outOfStockProducts,
+      },
+    });
+  } catch (error) {
+    console.error('Admin overview failed:', error);
+    res.status(500).json({ error: 'Unable to load sales overview.' });
+  }
+});
+
+app.get('/api/admin/orders', requireAdmin, async (_req: AuthRequest, res: Response) => {
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      const { data, error } = await sbAdmin
+        .from('orders')
+        .select('*')
+        .order('created_at', { ascending: false });
+      if (error) throw error;
+      res.json({ orders: ((data || []) as SupabaseOrderRow[]).map(serializeSupabaseOrder) });
+      return;
+    }
+    const rows = await db.select().from(orders).orderBy(desc(orders.createdAt));
+    res.json({ orders: rows.map(serializeOrder) });
+  } catch (error) {
+    console.error('Admin orders fetch failed:', error);
+    res.status(500).json({ error: 'Unable to load orders.' });
+  }
+});
+
+const updateOrderSchema = z.object({
+  trackingStatus: z.enum(VALID_TRACKING_STATUSES).optional(),
+  paymentStatus: z.enum(VALID_PAYMENT_STATUSES).optional(),
+});
+
+app.patch('/api/admin/orders/:id', requireAdmin, async (req: AuthRequest, res: Response) => {
+  const orderId = Number(req.params['id']);
+  if (!Number.isInteger(orderId) || orderId <= 0) {
+    res.status(400).json({ error: 'Invalid order ID.' });
+    return;
+  }
+  const parsed = updateOrderSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid status value.' });
+    return;
+  }
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      const patch: Record<string, unknown> = {};
+      if (parsed.data.trackingStatus) patch['tracking_status'] = parsed.data.trackingStatus;
+      if (parsed.data.paymentStatus) patch['payment_status'] = parsed.data.paymentStatus;
+      const { data: updated, error } = await sbAdmin
+        .from('orders')
+        .update(patch)
+        .eq('id', orderId)
+        .select('*')
+        .maybeSingle();
+      if (error) throw error;
+      if (!updated) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+      res.json({ order: serializeSupabaseOrder(updated as SupabaseOrderRow) });
+      return;
+    }
+    const [updated] = await db
+      .update(orders)
+      .set(parsed.data)
+      .where(eq(orders.id, orderId))
+      .returning();
+    if (!updated) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    res.json({ order: serializeOrder(updated) });
+  } catch (error) {
+    console.error('Admin order update failed:', error);
+    res.status(500).json({ error: 'Unable to update order.' });
+  }
+});
+
+app.get('/api/admin/cake-inquiries', requireAdmin, async (_req: AuthRequest, res: Response) => {
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      const { data, error } = await sbAdmin
+        .from('cake_inquiries')
+        .select('*')
+        .order('created_at', { ascending: false });
+      if (error) throw error;
+      res.json({
+        inquiries: ((data || []) as SupabaseCakeInquiryRow[]).map(
+          serializeSupabaseCakeInquiry,
+        ),
+      });
+      return;
+    }
+    const rows = await db
+      .select()
+      .from(cakeInquiries)
+      .orderBy(desc(cakeInquiries.createdAt));
+    res.json({
+      inquiries: rows.map((row) => ({
+        ...row,
+        createdAt: row.createdAt ? row.createdAt.toISOString() : null,
+      })),
+    });
+  } catch (error) {
+    console.error('Admin inquiries fetch failed:', error);
+    res.status(500).json({ error: 'Unable to load cake requests.' });
+  }
+});
+
+const updateInquirySchema = z.object({
+  status: z.enum(VALID_INQUIRY_STATUSES),
+});
+
+app.patch(
+  '/api/admin/cake-inquiries/:id',
+  requireAdmin,
+  async (req: AuthRequest, res: Response) => {
+    const inquiryId = Number(req.params['id']);
+    if (!Number.isInteger(inquiryId) || inquiryId <= 0) {
+      res.status(400).json({ error: 'Invalid inquiry ID.' });
+      return;
+    }
+    const parsed = updateInquirySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid inquiry status.' });
+      return;
+    }
+    try {
+      const sbAdmin = await resolveSupabaseAdminClient();
+      if (sbAdmin) {
+        const { data: updated, error } = await sbAdmin
+          .from('cake_inquiries')
+          .update({ status: parsed.data.status })
+          .eq('id', inquiryId)
+          .select('*')
+          .maybeSingle();
+        if (error) throw error;
+        if (!updated) {
+          res.status(404).json({ error: 'Inquiry not found.' });
+          return;
+        }
+        res.json({
+          inquiry: serializeSupabaseCakeInquiry(updated as SupabaseCakeInquiryRow),
+        });
+        return;
+      }
+      const [updated] = await db
+        .update(cakeInquiries)
+        .set({ status: parsed.data.status })
+        .where(eq(cakeInquiries.id, inquiryId))
+        .returning();
+      if (!updated) {
+        res.status(404).json({ error: 'Inquiry not found.' });
+        return;
+      }
+      res.json({
+        inquiry: {
+          ...updated,
+          createdAt: updated.createdAt ? updated.createdAt.toISOString() : null,
+        },
+      });
+    } catch (error) {
+      console.error('Admin inquiry update failed:', error);
+      res.status(500).json({ error: 'Unable to update cake request.' });
+    }
+  },
+);
+
+app.get('/api/admin/messages', requireAdmin, async (_req: AuthRequest, res: Response) => {
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      const { data, error } = await sbAdmin
+        .from('contact_messages')
+        .select('*')
+        .order('created_at', { ascending: false });
+      if (error) throw error;
+      res.json({
+        messages: ((data || []) as SupabaseContactMessageRow[]).map(
+          serializeSupabaseContactMessage,
+        ),
+      });
+      return;
+    }
+    const rows = await db
+      .select()
+      .from(contactMessages)
+      .orderBy(desc(contactMessages.createdAt));
+    res.json({
+      messages: rows.map((row) => ({
+        ...row,
+        createdAt: row.createdAt ? row.createdAt.toISOString() : null,
+      })),
+    });
+  } catch (error) {
+    console.error('Admin messages fetch failed:', error);
+    res.status(500).json({ error: 'Unable to load contact messages.' });
+  }
+});
+
+app.get('/api/admin/products', requireAdmin, async (_req: AuthRequest, res: Response) => {
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      const { data, error } = await sbAdmin
+        .from('products')
+        .select('*')
+        .order('id', { ascending: false });
+      if (error) throw error;
+      res.json({ products: ((data || []) as SupabaseProductRow[]).map(serializeSupabaseProduct) });
+      return;
+    }
+    await ensureProductsSeeded();
+    const rows = await db.select().from(products).orderBy(desc(products.id));
+    res.json({ products: rows.map(serializeProduct) });
+  } catch (error) {
+    console.error('Admin products fetch failed:', error);
+    res.status(500).json({ error: 'Unable to load inventory.' });
+  }
+});
+
+function isSafeImagePath(url: string): boolean {
+  const trimmed = url.trim();
+  if (trimmed.startsWith('/')) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+const productWriteSchema = z.object({
+  name: z.string().trim().min(2).max(140),
+  category: z.enum(VALID_CATEGORIES),
+  description: z.string().trim().min(5).max(1500),
+  priceNgn: z.number().int().min(100).max(50_000_000),
+  comparePriceNgn: z.number().int().min(100).max(50_000_000).nullable().optional(),
+  imageUrl: z.string().trim().min(1).max(500).refine(isSafeImagePath, {
+    message: 'Image URL must be a valid https/http URL or uploaded asset path.',
+  }),
+  badge: z.string().trim().max(32).nullable().optional(),
+  inStock: z.boolean().default(true),
+  featured: z.boolean().default(false),
+  isFlashSale: z.boolean().default(false),
+  stockCount: z.number().int().min(0).max(10000).default(20),
+  deliveryEstimate: z
+    .string()
+    .trim()
+    .max(120)
+    .default('Same-day Auchi dispatch | 1–3 days interstate'),
+});
+
+app.post('/api/admin/products', requireAdmin, async (req: AuthRequest, res: Response) => {
+  const parsed = productWriteSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Please check all product details before saving.' });
+    return;
+  }
+  try {
+    const d = parsed.data;
+    const slug = slugify(d.name);
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      const { data: created, error } = await sbAdmin
+        .from('products')
+        .insert({
+          slug,
+          name: d.name,
+          category: d.category,
+          description: d.description,
+          price_ngn: d.priceNgn,
+          compare_price_ngn: d.comparePriceNgn ?? null,
+          image_url: d.imageUrl,
+          gallery_urls: JSON.stringify([d.imageUrl]),
+          badge: d.badge || null,
+          in_stock: d.inStock,
+          featured: d.featured,
+          is_flash_sale: d.isFlashSale,
+          stock_count: d.stockCount,
+          delivery_estimate: d.deliveryEstimate,
+        })
+        .select('*')
+        .single();
+      if (error || !created) throw error || new Error('Product create failed.');
+      res.status(201).json({ product: serializeSupabaseProduct(created as SupabaseProductRow) });
+      return;
+    }
+
+    const [created] = await db
+      .insert(products)
+      .values({
+        slug,
+        name: d.name,
+        category: d.category,
+        description: d.description,
+        priceNgn: d.priceNgn,
+        comparePriceNgn: d.comparePriceNgn ?? null,
+        imageUrl: d.imageUrl,
+        galleryUrls: JSON.stringify([d.imageUrl]),
+        badge: d.badge || null,
+        inStock: d.inStock,
+        featured: d.featured,
+        isFlashSale: d.isFlashSale,
+        stockCount: d.stockCount,
+        deliveryEstimate: d.deliveryEstimate,
+      })
+      .returning();
+
+    res.status(201).json({ product: serializeProduct(created!) });
+  } catch (error) {
+    console.error('Admin product create failed:', error);
+    res.status(500).json({ error: 'Unable to create product.' });
+  }
+});
+
+app.patch('/api/admin/products/:id', requireAdmin, async (req: AuthRequest, res: Response) => {
+  const productId = Number(req.params['id']);
+  if (!Number.isInteger(productId) || productId <= 0) {
+    res.status(400).json({ error: 'Invalid product ID.' });
+    return;
+  }
+  const parsed = productWriteSchema.partial().safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Please check the updated product fields.' });
+    return;
+  }
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      const d = parsed.data;
+      const patch: Record<string, unknown> = {};
+      if (d.name !== undefined) patch['name'] = d.name;
+      if (d.category !== undefined) patch['category'] = d.category;
+      if (d.description !== undefined) patch['description'] = d.description;
+      if (d.priceNgn !== undefined) patch['price_ngn'] = d.priceNgn;
+      if (d.comparePriceNgn !== undefined) patch['compare_price_ngn'] = d.comparePriceNgn;
+      if (d.imageUrl !== undefined) {
+        patch['image_url'] = d.imageUrl;
+        patch['gallery_urls'] = JSON.stringify([d.imageUrl]);
+      }
+      if (d.badge !== undefined) patch['badge'] = d.badge || null;
+      if (d.inStock !== undefined) patch['in_stock'] = d.inStock;
+      if (d.featured !== undefined) patch['featured'] = d.featured;
+      if (d.isFlashSale !== undefined) patch['is_flash_sale'] = d.isFlashSale;
+      if (d.stockCount !== undefined) patch['stock_count'] = d.stockCount;
+      if (d.deliveryEstimate !== undefined) patch['delivery_estimate'] = d.deliveryEstimate;
+
+      const { data: updated, error } = await sbAdmin
+        .from('products')
+        .update(patch)
+        .eq('id', productId)
+        .select('*')
+        .maybeSingle();
+      if (error) throw error;
+      if (!updated) {
+        res.status(404).json({ error: 'Product not found.' });
+        return;
+      }
+      res.json({ product: serializeSupabaseProduct(updated as SupabaseProductRow) });
+      return;
+    }
+
+    const updatePayload: Record<string, unknown> = { ...parsed.data };
+    if (parsed.data.imageUrl) {
+      updatePayload['galleryUrls'] = JSON.stringify([parsed.data.imageUrl]);
+    }
+    const [updated] = await db
+      .update(products)
+      .set(updatePayload)
+      .where(eq(products.id, productId))
+      .returning();
+    if (!updated) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    res.json({ product: serializeProduct(updated) });
+  } catch (error) {
+    console.error('Admin product update failed:', error);
+    res.status(500).json({ error: 'Unable to update product.' });
+  }
+});
+
+app.delete('/api/admin/products/:id', requireAdmin, async (req: AuthRequest, res: Response) => {
+  const productId = Number(req.params['id']);
+  if (!Number.isInteger(productId) || productId <= 0) {
+    res.status(400).json({ error: 'Invalid product ID.' });
+    return;
+  }
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      const { data: deleted, error } = await sbAdmin
+        .from('products')
+        .delete()
+        .eq('id', productId)
+        .select('id')
+        .maybeSingle();
+      if (error) throw error;
+      if (!deleted) {
+        res.status(404).json({ error: 'Product not found.' });
+        return;
+      }
+      res.json({ ok: true, id: deleted.id });
+      return;
+    }
+
+    const [deleted] = await db
+      .delete(products)
+      .where(eq(products.id, productId))
+      .returning();
+    if (!deleted) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    res.json({ ok: true, id: deleted.id });
+  } catch (error) {
+    console.error('Admin product delete failed:', error);
+    res.status(500).json({ error: 'Unable to delete product.' });
+  }
+});
+
+const uploadImageSchema = z.object({
+  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+  dataBase64: z.string().min(32).max(4_000_000),
+});
+
+app.post('/api/admin/upload-image', requireAdmin, async (req: AuthRequest, res: Response) => {
+  const parsed = uploadImageSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Please upload a valid JPG, PNG, or WebP image (max 2MB).' });
+    return;
+  }
+
+  const rawBase64 = parsed.data.dataBase64.replace(/^data:[^;]+;base64,/, '');
+  const buffer = Buffer.from(rawBase64, 'base64');
+  if (buffer.length === 0 || buffer.length > MAX_UPLOAD_BYTES) {
+    res.status(400).json({ error: 'Image must be smaller than 2MB.' });
+    return;
+  }
+
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      const ext =
+        parsed.data.mimeType === 'image/png'
+          ? 'png'
+          : parsed.data.mimeType === 'image/webp'
+            ? 'webp'
+            : 'jpg';
+      const filename = `product-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+      const { error: storageErr } = await sbAdmin.storage
+        .from('product-images')
+        .upload(filename, buffer, {
+          contentType: parsed.data.mimeType,
+          upsert: false,
+        });
+      if (!storageErr) {
+        const { data: publicData } = sbAdmin.storage
+          .from('product-images')
+          .getPublicUrl(filename);
+        if (publicData?.publicUrl) {
+          res.status(201).json({ url: publicData.publicUrl });
+          return;
+        }
+      }
+      const { data: inserted, error: dbErr } = await sbAdmin
+        .from('media_uploads')
+        .insert({
+          mime_type: parsed.data.mimeType,
+          data_base64: rawBase64,
+          uploaded_by_uid: 'admin',
+        })
+        .select('id')
+        .single();
+      if (dbErr || !inserted) throw dbErr || new Error('Upload failed.');
+      res.status(201).json({ url: `/api/media/${inserted.id}` });
+      return;
+    }
+
+    const [inserted] = await db
+      .insert(mediaUploads)
+      .values({
+        mimeType: parsed.data.mimeType,
+        dataBase64: rawBase64,
+        uploadedByUid: 'admin',
+      })
+      .returning({ id: mediaUploads.id });
+
+    res.status(201).json({ url: `/api/media/${inserted!.id}` });
+  } catch (error) {
+    console.error('Image upload failed:', error);
+    res.status(500).json({ error: 'Unable to upload image right now.' });
+  }
+});
+
+// ---------- Vite / Static Serving ----------
+
+async function startServer() {
+  if (!isProduction) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (req: Request, res: Response) => {
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ error: 'API route not found.' });
+        return;
+      }
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Hosanna Bakery & Gifted Collections running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((error) => {
+  console.error('Server failed to start:', error);
+  process.exit(1);
+});
