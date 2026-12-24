@@ -31,6 +31,24 @@ const HERO_SLIDES = [
     ctaTo: `/shop?category=${encodeURIComponent('Bakery & Bread')}`,
   },
   {
+    id: 'croissants',
+    image: HERO_IMAGES.croissants,
+    kicker: 'All-Butter Morning Batch',
+    title: 'Crisp Croissants, Cinnamon Rolls & Donuts',
+    subtitle: 'Flaky laminated croissants, warm glazed cinnamon rolls, and savory sausage rolls baked hourly.',
+    ctaLabel: 'SHOP PASTRIES',
+    ctaTo: `/shop?category=${encodeURIComponent('Pastries & Coffee')}`,
+  },
+  {
+    id: 'cupcakes',
+    image: HERO_IMAGES.redVelvetCupcakes,
+    kicker: 'Sweet Treats & Celebration Boxes',
+    title: 'Red Velvet Cupcakes & Chocolate Muffins',
+    subtitle: 'Plush frosted cupcakes, rich cocoa muffins, and golden glazed donuts ready to share or gift.',
+    ctaLabel: 'EXPLORE TREATS',
+    ctaTo: `/shop?category=${encodeURIComponent('Pastries & Coffee')}`,
+  },
+  {
     id: 'hampers',
     image: HERO_IMAGES.hampers,
     kicker: 'Curated Gifts from Local Artisans',
@@ -50,6 +68,27 @@ const HERO_SLIDES = [
   },
 ];
 
+const PASTRY_SPOTLIGHTS = [
+  {
+    title: 'Warm Cinnamon Rolls',
+    subtitle: 'Swirled with cream cheese icing',
+    image: HERO_IMAGES.cinnamonRolls,
+    to: `/shop?search=${encodeURIComponent('Cinnamon')}`,
+  },
+  {
+    title: 'Golden Sausage Rolls',
+    subtitle: 'Savory flaky Nigerian classics',
+    image: HERO_IMAGES.sausageRolls,
+    to: `/shop?search=${encodeURIComponent('Sausage')}`,
+  },
+  {
+    title: 'Vanilla Glazed Donuts',
+    subtitle: 'Soft golden rings baked daily',
+    image: HERO_IMAGES.glazedDonuts,
+    to: `/shop?search=${encodeURIComponent('Donut')}`,
+  },
+];
+
 const CATEGORY_CARDS = [
   {
     name: 'Bakery & Bread',
@@ -59,8 +98,8 @@ const CATEGORY_CARDS = [
   },
   {
     name: 'Pastries & Coffee',
-    subtitle: 'Meat pies & lattes',
-    image: HERO_IMAGES.pastries,
+    subtitle: 'Croissants, pies & rolls',
+    image: HERO_IMAGES.croissants,
     icon: Coffee,
   },
   {
@@ -130,12 +169,12 @@ export function HomePage() {
     };
   }, []);
 
-  const flashProducts = products.filter((p) => p.isFlashSale).slice(0, 6);
-  const topSellingProducts = products.filter((p) => p.featured).slice(0, 8);
+  const flashProducts = products.filter((p) => p.isFlashSale).slice(0, 10);
+  const topSellingProducts = products.filter((p) => p.featured).slice(0, 12);
   const slide = HERO_SLIDES[activeSlide]!;
 
   return (
-    <div className="mx-auto max-w-[1280px] px-4 py-5 space-y-6">
+    <div className="mx-auto max-w-[1280px] px-4 py-8 space-y-8">
       {/* Classic 3-Column E-Commerce Hero Grid */}
       <section aria-label="Featured collections" className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-stretch">
         {/* Left Category Sidebar */}
@@ -363,6 +402,28 @@ export function HomePage() {
                   {cat.name}
                 </p>
                 <p className="mt-0.5 text-xs text-neutral-500">{cat.subtitle}</p>
+              </div>
+            </Link>
+          ))}
+        </div>
+
+        {/* Fresh From the Oven Visual Spotlight */}
+        <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-3">
+          {PASTRY_SPOTLIGHTS.map((item) => (
+            <Link
+              key={item.title}
+              to={item.to}
+              className="group relative aspect-[4/3] overflow-hidden rounded-lg bg-[#282828]"
+            >
+              <ProductImage
+                src={item.image}
+                alt={item.title}
+                className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent" />
+              <div className="absolute inset-x-0 bottom-0 p-4 text-white">
+                <p className="font-display text-base font-bold leading-snug">{item.title}</p>
+                <p className="mt-0.5 text-xs text-neutral-200">{item.subtitle}</p>
               </div>
             </Link>
           ))}

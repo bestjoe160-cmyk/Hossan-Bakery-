@@ -21,6 +21,12 @@ const IMG_CAKE = '/src/assets/images/hero_custom_cake_1798074997350.jpg';
 const IMG_PASTRIES = '/src/assets/images/product_pastries_coffee_1798074999818.jpg';
 const IMG_CANDLES = '/src/assets/images/product_candles_mugs_1798074998898.jpg';
 const IMG_APPAREL = '/src/assets/images/product_apparel_giftbox_1798075000697.jpg';
+const IMG_CROISSANTS = '/src/assets/images/pastry_croissants_1798093095603.jpg';
+const IMG_CINNAMON_ROLLS = '/src/assets/images/pastry_cinnamon_rolls_1798093096315.jpg';
+const IMG_SAUSAGE_ROLLS = '/src/assets/images/pastry_sausage_rolls_1798093095772.jpg';
+const IMG_RED_VELVET = '/src/assets/images/pastry_red_velvet_cupcakes_1798093097300.jpg';
+const IMG_CHOC_MUFFINS = '/src/assets/images/pastry_chocolate_muffins_1798093098623.jpg';
+const IMG_GLAZED_DONUTS = '/src/assets/images/pastry_glazed_donuts_1798093096985.jpg';
 
 export const STARTER_PRODUCTS: SeedProduct[] = [
   {
@@ -225,6 +231,125 @@ export const STARTER_PRODUCTS: SeedProduct[] = [
     featured: false,
     isFlashSale: false,
     stockCount: 35,
+    deliveryEstimate: 'Same-day Auchi dispatch | 1–3 days interstate',
+  },
+  {
+    slug: 'golden-butter-croissants-box-4',
+    name: 'All-Butter French Croissants (Box of 4)',
+    category: 'Pastries & Coffee',
+    description:
+      'Crisp, honeycombed laminated butter croissants baked every morning until deeply golden and dusted lightly with icing sugar. Perfect alongside morning coffee or breakfast spreads.',
+    priceNgn: 4200,
+    comparePriceNgn: 4800,
+    imageUrl: IMG_CROISSANTS,
+    galleryUrls: JSON.stringify([IMG_CROISSANTS, IMG_PASTRIES]),
+    badge: 'Fresh Batch',
+    inStock: true,
+    featured: true,
+    isFlashSale: true,
+    stockCount: 24,
+    deliveryEstimate: 'Same-day Auchi dispatch | Pickup ready hourly',
+  },
+  {
+    slug: 'glazed-cinnamon-rolls-box-4',
+    name: 'Warm Glazed Cinnamon Rolls (Box of 4)',
+    category: 'Pastries & Coffee',
+    description:
+      'Pillowy soft brioche dough swirled with aromatic brown sugar and cinnamon, crowned generously with silky vanilla cream cheese icing.',
+    priceNgn: 4800,
+    comparePriceNgn: 5500,
+    imageUrl: IMG_CINNAMON_ROLLS,
+    galleryUrls: JSON.stringify([IMG_CINNAMON_ROLLS, IMG_CROISSANTS]),
+    badge: 'Fan Favorite',
+    inStock: true,
+    featured: true,
+    isFlashSale: true,
+    stockCount: 20,
+    deliveryEstimate: 'Same-day Auchi dispatch | Pickup ready hourly',
+  },
+  {
+    slug: 'nigerian-flaky-sausage-rolls-box-6',
+    name: 'Golden Flaky Sausage Rolls (Box of 6)',
+    category: 'Pastries & Coffee',
+    description:
+      'Classic Nigerian bakery sausage rolls wrapped in tender, egg-washed flaky pastry with savory spiced minced sausage filling. Ideal for office meetings, campus snacks, and family gatherings.',
+    priceNgn: 4500,
+    comparePriceNgn: 5200,
+    imageUrl: IMG_SAUSAGE_ROLLS,
+    galleryUrls: JSON.stringify([IMG_SAUSAGE_ROLLS, IMG_PASTRIES]),
+    badge: 'Oven Hot',
+    inStock: true,
+    featured: true,
+    isFlashSale: true,
+    stockCount: 36,
+    deliveryEstimate: 'Same-day Auchi dispatch | Pickup ready hourly',
+  },
+  {
+    slug: 'red-velvet-cupcakes-box-6',
+    name: 'Red Velvet Cream Cheese Cupcakes (Box of 6)',
+    category: 'Custom Cakes',
+    description:
+      'Six velvety crimson cocoa cupcakes crowned with tall swirls of tangy cream cheese frosting and fine red velvet cake crumbs. Packed neatly in a gift-ready bakery box.',
+    priceNgn: 8500,
+    comparePriceNgn: 9800,
+    imageUrl: IMG_RED_VELVET,
+    galleryUrls: JSON.stringify([IMG_RED_VELVET, IMG_CAKE]),
+    badge: 'Best Seller',
+    inStock: true,
+    featured: true,
+    isFlashSale: false,
+    stockCount: 16,
+    deliveryEstimate: 'Same-day Auchi dispatch | 24 hrs custom box notes',
+  },
+  {
+    slug: 'double-chocolate-muffins-box-4',
+    name: 'Double Chocolate Chunk Muffins (Box of 4)',
+    category: 'Pastries & Coffee',
+    description:
+      'Tall, domed bakery muffins loaded with rich Dutch-process cocoa and melting dark chocolate chunks inside a tender, moist crumb.',
+    priceNgn: 5000,
+    comparePriceNgn: null,
+    imageUrl: IMG_CHOC_MUFFINS,
+    galleryUrls: JSON.stringify([IMG_CHOC_MUFFINS, IMG_PASTRIES]),
+    badge: 'Rich Cocoa',
+    inStock: true,
+    featured: true,
+    isFlashSale: true,
+    stockCount: 22,
+    deliveryEstimate: 'Same-day Auchi dispatch | Pickup ready hourly',
+  },
+  {
+    slug: 'classic-vanilla-glazed-donuts-box-6',
+    name: 'Classic Vanilla Glazed Donuts (Box of 6)',
+    category: 'Pastries & Coffee',
+    description:
+      'Airy, feather-light golden ring donuts dipped while warm in a glistening vanilla sugar glaze. Delivered fresh daily across Auchi.',
+    priceNgn: 4000,
+    comparePriceNgn: 4600,
+    imageUrl: IMG_GLAZED_DONUTS,
+    galleryUrls: JSON.stringify([IMG_GLAZED_DONUTS, IMG_CINNAMON_ROLLS]),
+    badge: 'Baked Daily',
+    inStock: true,
+    featured: true,
+    isFlashSale: true,
+    stockCount: 30,
+    deliveryEstimate: 'Same-day Auchi dispatch | Pickup ready hourly',
+  },
+  {
+    slug: 'crunchy-nigerian-chin-chin-jar',
+    name: 'Crunchy Spiced Nigerian Chin-Chin Jar (500g)',
+    category: 'Bakery & Bread',
+    description:
+      'Golden bite-sized Nigerian chin-chin gently kissed with nutmeg and real butter, sealed crisp inside a reusable 500g pantry jar—great for snacking or gifting.',
+    priceNgn: 3200,
+    comparePriceNgn: 3800,
+    imageUrl: IMG_PASTRIES,
+    galleryUrls: JSON.stringify([IMG_PASTRIES, IMG_BAKERY]),
+    badge: 'Gift Jar',
+    inStock: true,
+    featured: false,
+    isFlashSale: true,
+    stockCount: 40,
     deliveryEstimate: 'Same-day Auchi dispatch | 1–3 days interstate',
   },
 ];

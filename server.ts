@@ -1,5 +1,6 @@
 import express, { type Request, type Response } from 'express';
 import dotenv from 'dotenv';
+import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { desc, eq, ilike, or, and, gte, lte, asc, count } from 'drizzle-orm';
@@ -1646,12 +1647,94 @@ async function syncLegacyMediaToSupabaseStorage(): Promise<void> {
   }
 }
 
+async function syncExpandedPastryCatalogToSupabase(): Promise<void> {
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (!sbAdmin) return;
+
+    const NEW_SLUGS = [
+      'golden-butter-croissants-box-4',
+      'glazed-cinnamon-rolls-box-4',
+      'nigerian-flaky-sausage-rolls-box-6',
+      'red-velvet-cupcakes-box-6',
+      'double-chocolate-muffins-box-4',
+      'classic-vanilla-glazed-donuts-box-6',
+      'crunchy-nigerian-chin-chin-jar',
+    ];
+
+    const { data: existingRows, error: fetchErr } = await sbAdmin
+      .from('products')
+      .select('slug')
+      .in('slug', NEW_SLUGS);
+    if (fetchErr) return;
+
+    const existingSet = new Set((existingRows || []).map((r: { slug: string }) => r.slug));
+    const missingItems = STARTER_PRODUCTS.filter(
+      (p) => NEW_SLUGS.includes(p.slug) && !existingSet.has(p.slug),
+    );
+    if (missingItems.length === 0) return;
+
+    const FILE_TO_STORAGE: Record<string, string> = {
+      '/src/assets/images/pastry_croissants_1798093095603.jpg': 'pastry-croissants.jpg',
+      '/src/assets/images/pastry_cinnamon_rolls_1798093096315.jpg': 'pastry-cinnamon-rolls.jpg',
+      '/src/assets/images/pastry_sausage_rolls_1798093095772.jpg': 'pastry-sausage-rolls.jpg',
+      '/src/assets/images/pastry_red_velvet_cupcakes_1798093097300.jpg': 'pastry-red-velvet-cupcakes.jpg',
+      '/src/assets/images/pastry_chocolate_muffins_1798093098623.jpg': 'pastry-chocolate-muffins.jpg',
+      '/src/assets/images/pastry_glazed_donuts_1798093096985.jpg': 'pastry-glazed-donuts.jpg',
+    };
+
+    const uploadedUrls: Record<string, string> = {};
+    for (const [localPath, storageName] of Object.entries(FILE_TO_STORAGE)) {
+      const fullPath = path.resolve(process.cwd(), localPath.replace(/^\//, ''));
+      if (!fs.existsSync(fullPath)) continue;
+      const buffer = fs.readFileSync(fullPath);
+      const { error: upErr } = await sbAdmin.storage
+        .from('product-images')
+        .upload(storageName, buffer, { contentType: 'image/jpeg', upsert: true });
+      if (!upErr) {
+        const { data: pub } = sbAdmin.storage.from('product-images').getPublicUrl(storageName);
+        uploadedUrls[localPath] = pub.publicUrl;
+      }
+    }
+
+    for (const item of missingItems) {
+      const imageUrl = uploadedUrls[item.imageUrl] || item.imageUrl;
+      let gallery: string[] = [];
+      try {
+        gallery = (JSON.parse(item.galleryUrls) as string[]).map((u) => uploadedUrls[u] || u);
+      } catch {
+        gallery = [imageUrl];
+      }
+      await sbAdmin.from('products').insert({
+        slug: item.slug,
+        name: item.name,
+        category: item.category,
+        description: item.description,
+        price_ngn: item.priceNgn,
+        compare_price_ngn: item.comparePriceNgn,
+        image_url: imageUrl,
+        gallery_urls: JSON.stringify(gallery),
+        badge: item.badge,
+        in_stock: item.inStock,
+        featured: item.featured,
+        is_flash_sale: item.isFlashSale,
+        stock_count: item.stockCount,
+        delivery_estimate: item.deliveryEstimate,
+      });
+    }
+    console.log(`Synced ${missingItems.length} new pastry products to Supabase.`);
+  } catch (err) {
+    console.warn('Expanded pastry sync skipped:', formatSupabaseError(err));
+  }
+}
+
 export default app;
 
 if (!process.env['VERCEL']) {
   startServer()
     .then(() => {
       void syncLegacyMediaToSupabaseStorage();
+      void syncExpandedPastryCatalogToSupabase();
     })
     .catch((error) => {
       console.error('Server failed to start:', error);

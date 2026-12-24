@@ -79,4 +79,10 @@ export const HERO_IMAGES = {
   pastries: '/src/assets/images/product_pastries_coffee_1798074999818.jpg',
   candlesMugs: '/src/assets/images/product_candles_mugs_1798074998898.jpg',
   apparelGiftbox: '/src/assets/images/product_apparel_giftbox_1798075000697.jpg',
+  croissants: '/src/assets/images/pastry_croissants_1798093095603.jpg',
+  cinnamonRolls: '/src/assets/images/pastry_cinnamon_rolls_1798093096315.jpg',
+  sausageRolls: '/src/assets/images/pastry_sausage_rolls_1798093095772.jpg',
+  redVelvetCupcakes: '/src/assets/images/pastry_red_velvet_cupcakes_1798093097300.jpg',
+  chocolateMuffins: '/src/assets/images/pastry_chocolate_muffins_1798093098623.jpg',
+  glazedDonuts: '/src/assets/images/pastry_glazed_donuts_1798093096985.jpg',
 } as const;

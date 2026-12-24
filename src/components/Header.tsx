@@ -76,16 +76,43 @@ export function Header() {
     { label: 'Contact', to: '/contact' },
   ];
 
+  const marqueeText =
+    '✨ Shop with Hosanna Bakery & Gifted Collections • Freshly Baked Daily in Auchi, Edo State • Same-Day Delivery & Custom Hampers ✨';
+
   return (
-    <header className="w-full bg-white shadow-sm sticky top-0 z-40">
-      {/* Slim Top Announcement Bar */}
+    <header className="w-full bg-white shadow-sm relative md:sticky md:top-0 z-40">
+      {/* Top Scrolling Marquee Announcement Banner */}
       {showBanner && (
-        <div className="bg-[#F68B1E] text-white">
-          <div className="mx-auto flex max-w-[1280px] items-center justify-between gap-4 px-4 py-1.5 text-xs font-medium">
-            <p className="truncate">
-              Hosanna Bakery &amp; Gifted Collections — Fresh Daily Bakes &amp; Nationwide Gift Delivery from Auchi
-            </p>
-            <div className="flex items-center gap-3 shrink-0">
+        <div className="bg-[#F68B1E] text-white overflow-hidden">
+          <div className="mx-auto flex max-w-[1440px] items-center">
+            <div
+              className="marquee-container relative flex-1 overflow-hidden py-1.5"
+              role="region"
+              aria-label="Store announcements"
+            >
+              <div className="animate-marquee text-xs font-medium tracking-wide">
+                <span className="shrink-0 whitespace-nowrap pr-12">{marqueeText}</span>
+                <span aria-hidden="true" className="shrink-0 whitespace-nowrap pr-12">
+                  {marqueeText}
+                </span>
+                <span aria-hidden="true" className="shrink-0 whitespace-nowrap pr-12">
+                  {marqueeText}
+                </span>
+                <span aria-hidden="true" className="shrink-0 whitespace-nowrap pr-12">
+                  {marqueeText}
+                </span>
+              </div>
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 left-0 w-6 bg-gradient-to-r from-[#F68B1E] to-transparent"
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-[#F68B1E] to-transparent"
+              />
+            </div>
+
+            <div className="relative z-10 flex items-center gap-2.5 bg-[#F68B1E] pl-2 pr-3 py-1.5 text-xs font-medium shrink-0">
               <a
                 href={`tel:${config.storePhone.replace(/\s+/g, '')}`}
                 className="hidden sm:inline-flex items-center gap-1 hover:underline whitespace-nowrap"
@@ -97,7 +124,7 @@ export function Header() {
                 type="button"
                 onClick={() => setShowBanner(false)}
                 aria-label="Dismiss announcement"
-                className="rounded p-0.5 hover:bg-white/20 transition-colors"
+                className="rounded p-0.5 hover:bg-white/20 transition-colors cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" />
               </button>

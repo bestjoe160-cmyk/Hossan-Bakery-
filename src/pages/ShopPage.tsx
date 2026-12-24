@@ -94,7 +94,7 @@ export function ShopPage() {
   };
 
   return (
-    <div className="mx-auto max-w-[1280px] px-4 py-6">
+    <div className="mx-auto max-w-[1280px] px-4 py-8">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-2xl font-bold text-[#282828]">
