@@ -1565,7 +1565,11 @@ async function startServer() {
   });
 }
 
-startServer().catch((error) => {
-  console.error('Server failed to start:', error);
-  process.exit(1);
-});
+export default app;
+
+if (!process.env['VERCEL']) {
+  startServer().catch((error) => {
+    console.error('Server failed to start:', error);
+    process.exit(1);
+  });
+}
