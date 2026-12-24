@@ -637,29 +637,58 @@ app.post('/api/orders', async (req: Request, res: Response) => {
       : '';
 
     if (sbAdmin) {
-      const { data: created, error } = await sbAdmin
+      const baseInsert = {
+        tracking_id: trackingId,
+        customer_name: input.customerName,
+        customer_email: input.customerEmail,
+        customer_phone: input.customerPhone,
+        delivery_method: input.deliveryMethod,
+        delivery_address: input.deliveryAddress,
+        gift_note: input.giftNote,
+        items_json: JSON.stringify(itemSummaries),
+        subtotal_ngn: subtotalNgn,
+        delivery_fee_ngn: deliveryFeeNgn,
+        total_ngn: totalNgn,
+        payment_method: input.paymentMethod,
+        payment_status: paymentStatus,
+        payment_reference: paymentReference,
+        tracking_status: 'Pending',
+      };
+
+      let { data: created, error } = await sbAdmin
         .from('orders')
-        .insert({
-          tracking_id: trackingId,
-          customer_name: input.customerName,
-          customer_email: input.customerEmail,
-          customer_phone: input.customerPhone,
-          delivery_method: input.deliveryMethod,
-          delivery_address: input.deliveryAddress,
-          gift_note: input.giftNote,
-          items_json: JSON.stringify(itemSummaries),
-          subtotal_ngn: subtotalNgn,
-          delivery_fee_ngn: deliveryFeeNgn,
-          total_ngn: totalNgn,
-          payment_method: input.paymentMethod,
-          payment_status: paymentStatus,
-          payment_reference: paymentReference,
-          tracking_status: 'Pending',
-        })
+        .insert(baseInsert)
         .select('*')
         .single();
+
+      // Compatibility fallback if the live Supabase orders table still has the older
+      // CHECK (payment_method IN ('whatsapp_transfer')) constraint.
+      const errCode = (error as { code?: string } | null)?.code;
+      const errMsg = String(error?.message || '');
+      if (
+        error &&
+        isPaystack &&
+        (errCode === '23514' || errMsg.includes('orders_payment_method_check'))
+      ) {
+        const retry = await sbAdmin
+          .from('orders')
+          .insert({
+            ...baseInsert,
+            payment_method: 'whatsapp_transfer',
+            payment_status: 'Awaiting Paystack Payment',
+          })
+          .select('*')
+          .single();
+        created = retry.data;
+        error = retry.error;
+      }
+
       if (error || !created) throw error || new Error('Order insert failed.');
-      res.status(201).json({ order: serializeSupabaseOrder(created as SupabaseOrderRow) });
+      const serialized = serializeSupabaseOrder(created as SupabaseOrderRow);
+      // Preserve logical paymentMethod for the checkout flow even on legacy constraint DBs.
+      res.status(201).json({
+        order: isPaystack ? { ...serialized, paymentMethod: 'paystack' } : serialized,
+      });
       return;
     }
 
@@ -747,8 +776,8 @@ app.post('/api/orders/verify-paystack', async (req: Request, res: Response) => {
     }
 
     if (
-      orderRecord.paymentMethod !== 'paystack' ||
-      (orderRecord.paymentReference && orderRecord.paymentReference !== cleanRef)
+      !orderRecord.paymentReference ||
+      orderRecord.paymentReference !== cleanRef
     ) {
       res.status(400).json({ error: 'Transaction reference does not match this order.' });
       return;

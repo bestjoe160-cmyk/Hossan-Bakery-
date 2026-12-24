@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS public.orders (
   subtotal_ngn INTEGER NOT NULL,
   delivery_fee_ngn INTEGER NOT NULL,
   total_ngn INTEGER NOT NULL,
-  payment_method TEXT NOT NULL DEFAULT 'whatsapp_transfer' CHECK (payment_method IN ('whatsapp_transfer')),
+  payment_method TEXT NOT NULL DEFAULT 'whatsapp_transfer' CHECK (payment_method IN ('whatsapp_transfer', 'paystack')),
   payment_status TEXT NOT NULL DEFAULT 'Pending WhatsApp Confirmation',
   payment_reference TEXT NOT NULL DEFAULT '',
   tracking_status TEXT NOT NULL DEFAULT 'Pending' CHECK (tracking_status IN ('Pending', 'Confirmed', 'Out for Delivery', 'Delivered')),
