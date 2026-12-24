@@ -1,0 +1,32 @@
+{
+  "id": "/",
+  "name": "Hosanna Bakery & Gifted Collections",
+  "short_name": "Hosanna Bakery",
+  "description": "Fresh daily artisan bakes, custom celebration cakes, small chops platters, and luxury gift hampers from Auchi, Edo State, Nigeria.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#F68B1E",
+  "background_color": "#F1F1F2",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

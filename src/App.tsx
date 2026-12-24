@@ -4,6 +4,7 @@ import { StoreProvider } from './context/StoreContext';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import { CartDrawer } from './components/CartDrawer';
+import { PWAInstallPrompt } from './components/PWAInstallPrompt';
 import { HomePage } from './pages/HomePage';
 import { ShopPage } from './pages/ShopPage';
 import { ProductDetailPage } from './pages/ProductDetailPage';
@@ -45,6 +46,7 @@ export default function App() {
           </main>
           <Footer />
           <CartDrawer />
+          <PWAInstallPrompt />
         </div>
       </StoreProvider>
     </BrowserRouter>
