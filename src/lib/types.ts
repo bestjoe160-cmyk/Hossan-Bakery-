@@ -97,4 +97,6 @@ export interface AdminOverview {
 export interface StorePublicConfig {
   whatsappNumber: string;
   storePhone: string;
+  paystackPublicKey?: string;
+  paystackServerVerifyConfigured?: boolean;
 }

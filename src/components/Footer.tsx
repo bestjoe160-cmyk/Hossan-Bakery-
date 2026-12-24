@@ -159,6 +159,9 @@ export function Footer() {
             </h3>
             <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-neutral-200">
               <span className="rounded border border-white/20 bg-white/5 px-2.5 py-1">
+                Paystack Online
+              </span>
+              <span className="rounded border border-white/20 bg-white/5 px-2.5 py-1">
                 Order via WhatsApp
               </span>
               <span className="rounded border border-white/20 bg-white/5 px-2.5 py-1">

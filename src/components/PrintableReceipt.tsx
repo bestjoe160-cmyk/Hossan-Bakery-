@@ -56,6 +56,11 @@ export function PrintableReceipt({ order, showActions = true }: PrintableReceipt
             <p className="text-xs font-medium text-[#282828]">
               {order.paymentStatus}
             </p>
+            {order.paymentReference && (
+              <p className="text-[11px] font-mono text-neutral-500 tabular-nums">
+                Ref: {order.paymentReference}
+              </p>
+            )}
           </div>
         </div>
 

@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 import type { CartItem, Product, StorePublicConfig } from '../lib/types';
-import { STORE_PHONE, WHATSAPP_NUMBER } from '../lib/constants';
+import { PAYSTACK_PUBLIC_KEY, STORE_PHONE, WHATSAPP_NUMBER } from '../lib/constants';
 
 interface ToastMessage {
   id: number;
@@ -58,6 +58,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [config, setConfig] = useState<StorePublicConfig>({
     whatsappNumber: WHATSAPP_NUMBER,
     storePhone: STORE_PHONE,
+    paystackPublicKey: PAYSTACK_PUBLIC_KEY,
+    paystackServerVerifyConfigured: false,
   });
 
   useEffect(() => {
@@ -85,6 +87,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           setConfig({
             whatsappNumber: data.whatsappNumber || WHATSAPP_NUMBER,
             storePhone: data.storePhone || STORE_PHONE,
+            paystackPublicKey: data.paystackPublicKey || PAYSTACK_PUBLIC_KEY,
+            paystackServerVerifyConfigured: Boolean(data.paystackServerVerifyConfigured),
           });
         }
       })

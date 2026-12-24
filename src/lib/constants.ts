@@ -5,6 +5,8 @@ export const STORE_PHONE = import.meta.env.VITE_STORE_PHONE || '+234 802 655 325
 export const WHATSAPP_NUMBER = (
   import.meta.env.VITE_WHATSAPP_NUMBER || '2347047125868'
 ).replace(/\D/g, '');
+export const PAYSTACK_PUBLIC_KEY =
+  (import.meta.env.VITE_PAYSTACK_PUBLIC_KEY || '').trim() || 'pk_test_YOUR_PUBLIC_KEY';
 
 export const CATEGORIES = [
   'Bakery & Bread',

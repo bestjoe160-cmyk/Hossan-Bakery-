@@ -249,6 +249,23 @@ app.get('/api/config', async (_req: Request, res: Response) => {
       '',
     ),
     storePhone: process.env['VITE_STORE_PHONE'] || '+234 802 655 3251',
+    paystackPublicKey:
+      (
+        process.env['VITE_PAYSTACK_PUBLIC_KEY'] ||
+        process.env['PAYSTACK_PUBLIC_KEY'] ||
+        ''
+      )
+        .trim()
+        .replace(/^['"]|['"]$/g, '') || 'pk_test_YOUR_PUBLIC_KEY',
+    paystackServerVerifyConfigured: Boolean(
+      (
+        process.env['PAYSTACK_SECRET_KEY'] ||
+        process.env['PAYSTACK_SECRET'] ||
+        ''
+      )
+        .trim()
+        .replace(/^['"]|['"]$/g, ''),
+    ),
     supabaseConfigured: supabaseMode !== 'disabled',
     supabaseMode,
   });
@@ -497,7 +514,7 @@ const createOrderSchema = z.object({
   deliveryMethod: z.enum(['pickup', 'auchi_dispatch', 'interstate']),
   deliveryAddress: z.string().trim().max(300).default(''),
   giftNote: z.string().trim().max(400).default(''),
-  paymentMethod: z.literal('whatsapp_transfer').default('whatsapp_transfer'),
+  paymentMethod: z.enum(['whatsapp_transfer', 'paystack']).default('whatsapp_transfer'),
   items: z
     .array(
       z.object({
@@ -513,12 +530,18 @@ app.post('/api/orders', async (req: Request, res: Response) => {
   const parsed = createOrderSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
-      error: 'Please check your name, phone number, delivery option, and cart items.',
+      error: 'Please check your name, phone number, email address, delivery option, and cart items.',
     });
     return;
   }
 
   const input = parsed.data;
+  if (input.paymentMethod === 'paystack' && !input.customerEmail.trim()) {
+    res.status(400).json({
+      error: 'Please enter a valid email address to pay online with Paystack.',
+    });
+    return;
+  }
   if (input.deliveryMethod !== 'pickup' && input.deliveryAddress.trim().length < 5) {
     res.status(400).json({
       error: 'Please provide your delivery address for dispatch or interstate shipping.',
@@ -607,7 +630,11 @@ app.post('/api/orders', async (req: Request, res: Response) => {
     const deliveryFeeNgn = DELIVERY_FEES[input.deliveryMethod] ?? 1500;
     const totalNgn = subtotalNgn + deliveryFeeNgn;
     const trackingId = generateTrackingId();
-    const paymentStatus = 'Pending WhatsApp Confirmation';
+    const isPaystack = input.paymentMethod === 'paystack';
+    const paymentStatus = isPaystack ? 'Awaiting Payment' : 'Pending WhatsApp Confirmation';
+    const paymentReference = isPaystack
+      ? `${trackingId}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`
+      : '';
 
     if (sbAdmin) {
       const { data: created, error } = await sbAdmin
@@ -626,7 +653,7 @@ app.post('/api/orders', async (req: Request, res: Response) => {
           total_ngn: totalNgn,
           payment_method: input.paymentMethod,
           payment_status: paymentStatus,
-          payment_reference: '',
+          payment_reference: paymentReference,
           tracking_status: 'Pending',
         })
         .select('*')
@@ -652,7 +679,7 @@ app.post('/api/orders', async (req: Request, res: Response) => {
         totalNgn,
         paymentMethod: input.paymentMethod,
         paymentStatus,
-        paymentReference: '',
+        paymentReference,
         trackingStatus: 'Pending',
       })
       .returning();
@@ -661,6 +688,161 @@ app.post('/api/orders', async (req: Request, res: Response) => {
   } catch (error) {
     console.error('Failed to create order:', error);
     res.status(500).json({ error: 'Could not place your order right now. Please try again.' });
+  }
+});
+
+const verifyPaystackSchema = z.object({
+  trackingId: z.string().trim().min(4).max(32),
+  reference: z.string().trim().min(4).max(120),
+});
+
+app.post('/api/orders/verify-paystack', async (req: Request, res: Response) => {
+  const parsed = verifyPaystackSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Missing order ID or Paystack transaction reference.' });
+    return;
+  }
+
+  const cleanTrackingId = parsed.data.trackingId.toUpperCase();
+  const cleanRef = parsed.data.reference.trim();
+  const secretKey = (
+    process.env['PAYSTACK_SECRET_KEY'] ||
+    process.env['PAYSTACK_SECRET'] ||
+    ''
+  )
+    .trim()
+    .replace(/^['"]|['"]$/g, '');
+
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    let orderRecord: ReturnType<typeof serializeOrder> | null = null;
+    let usingSupabase = false;
+
+    if (sbAdmin) {
+      const { data: sbOrder, error } = await sbAdmin
+        .from('orders')
+        .select('*')
+        .eq('tracking_id', cleanTrackingId)
+        .maybeSingle();
+      if (!error && sbOrder) {
+        orderRecord = serializeSupabaseOrder(sbOrder as SupabaseOrderRow);
+        usingSupabase = true;
+      }
+    }
+
+    if (!orderRecord) {
+      const [dbOrder] = await db
+        .select()
+        .from(orders)
+        .where(eq(orders.trackingId, cleanTrackingId))
+        .limit(1);
+      if (dbOrder) {
+        orderRecord = serializeOrder(dbOrder);
+      }
+    }
+
+    if (!orderRecord) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+
+    if (
+      orderRecord.paymentMethod !== 'paystack' ||
+      (orderRecord.paymentReference && orderRecord.paymentReference !== cleanRef)
+    ) {
+      res.status(400).json({ error: 'Transaction reference does not match this order.' });
+      return;
+    }
+
+    if (orderRecord.paymentStatus === 'Paid') {
+      res.json({ verified: true, pendingVerification: false, order: orderRecord });
+      return;
+    }
+
+    let nextPaymentStatus = 'Pending Verification';
+    let nextTrackingStatus = orderRecord.trackingStatus;
+    let verified = false;
+
+    if (secretKey) {
+      const verifyResp = await fetch(
+        `https://api.paystack.co/transaction/verify/${encodeURIComponent(cleanRef)}`,
+        {
+          headers: {
+            Authorization: `Bearer ${secretKey}`,
+            Accept: 'application/json',
+          },
+        },
+      );
+      const verifyJson = (await verifyResp.json().catch(() => null)) as {
+        status?: boolean;
+        message?: string;
+        data?: {
+          status?: string;
+          amount?: number;
+          currency?: string;
+          reference?: string;
+        };
+      } | null;
+
+      if (
+        verifyResp.ok &&
+        verifyJson?.status &&
+        verifyJson.data?.status === 'success' &&
+        verifyJson.data?.currency === 'NGN' &&
+        verifyJson.data?.reference === cleanRef &&
+        Number(verifyJson.data?.amount ?? 0) >= orderRecord.totalNgn * 100
+      ) {
+        verified = true;
+        nextPaymentStatus = 'Paid';
+        nextTrackingStatus = 'Confirmed';
+      } else {
+        res.status(400).json({
+          error:
+            verifyJson?.message ||
+            'Paystack could not confirm this transaction amount yet. Please contact support with your reference.',
+        });
+        return;
+      }
+    }
+
+    if (usingSupabase && sbAdmin) {
+      const { data: updated, error: updErr } = await sbAdmin
+        .from('orders')
+        .update({
+          payment_status: nextPaymentStatus,
+          payment_reference: cleanRef,
+          tracking_status: nextTrackingStatus,
+        })
+        .eq('id', orderRecord.id)
+        .select('*')
+        .single();
+      if (updErr || !updated) throw updErr || new Error('Order update failed.');
+      res.json({
+        verified,
+        pendingVerification: !verified,
+        order: serializeSupabaseOrder(updated as SupabaseOrderRow),
+      });
+      return;
+    }
+
+    const [updated] = await db
+      .update(orders)
+      .set({
+        paymentStatus: nextPaymentStatus,
+        paymentReference: cleanRef,
+        trackingStatus: nextTrackingStatus,
+      })
+      .where(eq(orders.id, orderRecord.id))
+      .returning();
+
+    res.json({
+      verified,
+      pendingVerification: !verified,
+      order: serializeOrder(updated!),
+    });
+  } catch (error) {
+    console.error('Paystack verification failed:', error);
+    res.status(500).json({ error: 'Unable to verify payment right now.' });
   }
 });
 

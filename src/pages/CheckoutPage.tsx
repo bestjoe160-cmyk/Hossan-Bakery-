@@ -6,12 +6,26 @@ import {
   Gift,
   ShoppingBag,
   ArrowRight,
+  CreditCard,
+  ShieldCheck,
+  AlertCircle,
 } from 'lucide-react';
 import { ProductImage } from '../components/ProductImage';
 import { PrintableReceipt } from '../components/PrintableReceipt';
 import { useStore } from '../context/StoreContext';
-import { DELIVERY_OPTIONS, STORE_ADDRESS, type DeliveryMethodId } from '../lib/constants';
+import {
+  DELIVERY_OPTIONS,
+  PAYSTACK_PUBLIC_KEY,
+  STORE_ADDRESS,
+  type DeliveryMethodId,
+} from '../lib/constants';
 import { buildWhatsAppLink, formatNaira } from '../lib/format';
+import {
+  ensurePaystackScriptLoaded,
+  generatePaystackReference,
+  isPlaceholderPaystackKey,
+  nairaToKobo,
+} from '../lib/paystack';
 import type { OrderRecord } from '../lib/types';
 
 export function CheckoutPage() {
@@ -23,21 +37,43 @@ export function CheckoutPage() {
   const [deliveryMethod, setDeliveryMethod] = useState<DeliveryMethodId>('auchi_dispatch');
   const [deliveryAddress, setDeliveryAddress] = useState('');
   const [giftNote, setGiftNote] = useState('');
+  const [paymentChoice, setPaymentChoice] = useState<'paystack' | 'whatsapp_transfer'>('paystack');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [cancelNotice, setCancelNotice] = useState('');
   const [receipt, setReceipt] = useState<OrderRecord | null>(null);
+  const [paystackResult, setPaystackResult] = useState<{
+    reference: string;
+    verified: boolean;
+    pendingVerification: boolean;
+  } | null>(null);
+
+  const publicKey = (config.paystackPublicKey || PAYSTACK_PUBLIC_KEY).trim();
+  const usingPlaceholderKey = isPlaceholderPaystackKey(publicKey);
 
   const selectedDelivery =
     DELIVERY_OPTIONS.find((opt) => opt.id === deliveryMethod) ?? DELIVERY_OPTIONS[0];
   const totalNgn = cartSubtotalNgn + selectedDelivery.feeNgn;
 
-  const validateForm = (): boolean => {
+  const validateForm = (requireEmail: boolean): boolean => {
+    setCancelNotice('');
     if (cart.length === 0) {
       setError('Your cart is empty. Add items before checking out.');
       return false;
     }
     if (customerName.trim().length < 2) {
       setError('Please enter your full name.');
+      return false;
+    }
+    const emailTrimmed = customerEmail.trim();
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (requireEmail) {
+      if (!emailRegex.test(emailTrimmed)) {
+        setError('Please enter a valid email address for your Paystack payment receipt.');
+        return false;
+      }
+    } else if (emailTrimmed && !emailRegex.test(emailTrimmed)) {
+      setError('Please enter a valid email address or leave it blank.');
       return false;
     }
     if (customerPhone.trim().length < 7) {
@@ -86,7 +122,7 @@ export function CheckoutPage() {
   };
 
   const handleWhatsAppOrder = async () => {
-    if (!validateForm()) return;
+    if (!validateForm(false)) return;
     setSubmitting(true);
     setError('');
     try {
@@ -113,6 +149,7 @@ export function CheckoutPage() {
       }
 
       const order = data.order as OrderRecord;
+      setPaystackResult(null);
       setReceipt(order);
       clearCart();
       showToast(`Order ${order.trackingId} saved! Tap below to send it on WhatsApp.`);
@@ -123,6 +160,140 @@ export function CheckoutPage() {
     }
   };
 
+  const finalizePaystackSuccess = async (order: OrderRecord, reference: string) => {
+    try {
+      const verifyRes = await fetch('/api/orders/verify-paystack', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          trackingId: order.trackingId,
+          reference,
+        }),
+      });
+      const verifyData = await verifyRes.json().catch(() => null);
+      if (verifyRes.ok && verifyData?.order) {
+        setReceipt(verifyData.order as OrderRecord);
+        setPaystackResult({
+          reference,
+          verified: Boolean(verifyData.verified),
+          pendingVerification: Boolean(verifyData.pendingVerification),
+        });
+      } else {
+        setReceipt({ ...order, paymentReference: reference, paymentStatus: 'Pending Verification' });
+        setPaystackResult({
+          reference,
+          verified: false,
+          pendingVerification: true,
+        });
+      }
+      clearCart();
+      showToast(`Payment received! Reference: ${reference}`);
+    } catch {
+      setReceipt({ ...order, paymentReference: reference, paymentStatus: 'Pending Verification' });
+      setPaystackResult({
+        reference,
+        verified: false,
+        pendingVerification: true,
+      });
+      clearCart();
+      showToast(`Payment received! Reference: ${reference}`);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handlePaystackPayment = async () => {
+    if (!validateForm(true)) return;
+    setSubmitting(true);
+    setError('');
+    setCancelNotice('');
+
+    try {
+      const paystackPop = await ensurePaystackScriptLoaded();
+
+      const res = await fetch('/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: customerName.trim(),
+          customerEmail: customerEmail.trim(),
+          customerPhone: customerPhone.trim(),
+          deliveryMethod,
+          deliveryAddress: deliveryAddress.trim(),
+          giftNote: giftNote.trim(),
+          paymentMethod: 'paystack',
+          items: cart.map((item) => ({
+            productId: item.productId,
+            quantity: item.quantity,
+          })),
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.order) {
+        throw new Error(data?.error || 'Could not initialize your order right now.');
+      }
+
+      const order = data.order as OrderRecord;
+      const ref = order.paymentReference || generatePaystackReference(order.trackingId);
+      const amountInKobo = nairaToKobo(order.totalNgn);
+
+      const handler = paystackPop.setup({
+        key: publicKey,
+        email: customerEmail.trim(),
+        amount: amountInKobo,
+        currency: 'NGN',
+        ref,
+        metadata: {
+          custom_fields: [
+            {
+              display_name: 'Full Name',
+              variable_name: 'full_name',
+              value: customerName.trim(),
+            },
+            {
+              display_name: 'Order ID',
+              variable_name: 'tracking_id',
+              value: order.trackingId,
+            },
+            {
+              display_name: 'Phone Number',
+              variable_name: 'phone_number',
+              value: customerPhone.trim(),
+            },
+          ],
+        },
+        callback: (response) => {
+          const txRef = response?.reference || ref;
+          void finalizePaystackSuccess(order, txRef);
+        },
+        onClose: () => {
+          setSubmitting(false);
+          setCancelNotice(
+            'Payment was cancelled before completion. Your cart items are still saved so you can try again or order via WhatsApp anytime.',
+          );
+          showToast('Payment window closed.', 'info');
+        },
+      });
+
+      handler.openIframe();
+    } catch (err) {
+      setSubmitting(false);
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to open Paystack checkout right now. Please try again.',
+      );
+    }
+  };
+
+  const handleCheckoutSubmit = () => {
+    if (paymentChoice === 'paystack') {
+      void handlePaystackPayment();
+    } else {
+      void handleWhatsAppOrder();
+    }
+  };
+
   if (receipt) {
     const waMessage = buildOrderWhatsAppMessage(receipt);
     const waLink = buildWhatsAppLink(config.whatsappNumber, waMessage);
@@ -130,17 +301,43 @@ export function CheckoutPage() {
     return (
       <div className="mx-auto max-w-[780px] px-4 py-8 space-y-5">
         <div className="no-print space-y-4">
-          <div className="flex items-start gap-3 rounded-lg bg-emerald-50 p-4 text-emerald-900">
-            <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />
-            <div className="text-sm">
-              <p className="font-semibold">
-                Order Saved — Send on WhatsApp to Confirm
-              </p>
-              <p className="mt-0.5 text-emerald-800">
-                Your order details are pre-filled and ready. Tap below to open WhatsApp with your complete order summary, or print/download your official receipt.
-              </p>
+          {paystackResult ? (
+            <div className="flex items-start gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-5 text-emerald-950">
+              <CheckCircle2 className="h-6 w-6 text-emerald-600 shrink-0 mt-0.5" />
+              <div className="text-sm space-y-1">
+                <p className="font-display text-base font-bold">
+                  {paystackResult.verified
+                    ? 'Payment Confirmed!'
+                    : 'Payment Received — Confirmation Recorded'}
+                </p>
+                <p className="text-emerald-800">
+                  Thank you, <strong>{receipt.customerName}</strong>. Your payment of{' '}
+                  <strong className="tabular-nums">{formatNaira(receipt.totalNgn)}</strong> has been
+                  received for Order <strong className="tabular-nums">{receipt.trackingId}</strong>.
+                </p>
+                <p className="text-xs font-mono text-emerald-900 pt-1">
+                  Transaction Reference: <strong>{paystackResult.reference}</strong>
+                </p>
+                {paystackResult.pendingVerification && (
+                  <p className="text-xs text-emerald-800/90 pt-0.5">
+                    Our team will confirm settlement automatically once verification keys are active, or you can share this reference on WhatsApp for quick dispatch.
+                  </p>
+                )}
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="flex items-start gap-3 rounded-lg bg-emerald-50 p-4 text-emerald-900">
+              <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />
+              <div className="text-sm">
+                <p className="font-semibold">
+                  Order Saved — Send on WhatsApp to Confirm
+                </p>
+                <p className="mt-0.5 text-emerald-800">
+                  Your order details are pre-filled and ready. Tap below to open WhatsApp with your complete order summary, or print/download your official receipt.
+                </p>
+              </div>
+            </div>
+          )}
 
           <a
             href={waLink}
@@ -149,7 +346,9 @@ export function CheckoutPage() {
             className="flex h-13 w-full items-center justify-center gap-2.5 rounded-md bg-emerald-700 px-6 text-sm font-semibold tracking-wide text-white shadow-sm hover:bg-emerald-800 transition-colors"
           >
             <MessageCircle className="h-5 w-5 shrink-0" />
-            <span>SEND ORDER ON WHATSAPP</span>
+            <span>
+              {paystackResult ? 'SHARE RECEIPT ON WHATSAPP' : 'SEND ORDER ON WHATSAPP'}
+            </span>
             <ArrowRight className="h-4 w-4 shrink-0" />
           </a>
         </div>
@@ -237,15 +436,21 @@ export function CheckoutPage() {
             </div>
             <div>
               <label className="block text-xs font-semibold text-neutral-700 mb-1">
-                Email Address (optional)
+                Email Address {paymentChoice === 'paystack' ? '*' : '(optional)'}
               </label>
               <input
                 type="email"
+                required={paymentChoice === 'paystack'}
                 value={customerEmail}
                 onChange={(e) => setCustomerEmail(e.target.value)}
                 placeholder="you@example.com"
                 className="h-10 w-full rounded-md border border-neutral-300 px-3 text-sm focus:border-[#F68B1E] focus:outline-none"
               />
+              {paymentChoice === 'paystack' && (
+                <p className="mt-1 text-[11px] text-neutral-500">
+                  Required by Paystack to send your payment receipt.
+                </p>
+              )}
             </div>
           </section>
 
@@ -364,6 +569,62 @@ export function CheckoutPage() {
             </div>
           </div>
 
+          {/* Payment Method Selector */}
+          <div className="space-y-2.5 border-t border-neutral-100 pt-4">
+            <p className="text-xs font-semibold text-neutral-700">Payment Method</p>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPaymentChoice('paystack');
+                  setError('');
+                  setCancelNotice('');
+                }}
+                className={`flex items-center gap-2 rounded-md border px-3 py-2.5 text-left text-xs font-semibold transition-colors cursor-pointer ${
+                  paymentChoice === 'paystack'
+                    ? 'border-[#F68B1E] bg-orange-50/70 text-[#282828]'
+                    : 'border-neutral-200 bg-white text-neutral-600 hover:border-neutral-300'
+                }`}
+              >
+                <CreditCard className="h-4 w-4 shrink-0 text-[#F68B1E]" />
+                <span>Pay Online (Paystack)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPaymentChoice('whatsapp_transfer');
+                  setError('');
+                  setCancelNotice('');
+                }}
+                className={`flex items-center gap-2 rounded-md border px-3 py-2.5 text-left text-xs font-semibold transition-colors cursor-pointer ${
+                  paymentChoice === 'whatsapp_transfer'
+                    ? 'border-[#F68B1E] bg-orange-50/70 text-[#282828]'
+                    : 'border-neutral-200 bg-white text-neutral-600 hover:border-neutral-300'
+                }`}
+              >
+                <MessageCircle className="h-4 w-4 shrink-0 text-emerald-700" />
+                <span>Order via WhatsApp</span>
+              </button>
+            </div>
+          </div>
+
+          {usingPlaceholderKey && paymentChoice === 'paystack' && (
+            <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+              <AlertCircle className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+              <span>
+                Using placeholder key (<span className="font-mono">pk_test_YOUR_PUBLIC_KEY</span>). Set{' '}
+                <span className="font-mono">VITE_PAYSTACK_PUBLIC_KEY</span> in Settings → Secrets to accept real Paystack payments.
+              </span>
+            </div>
+          )}
+
+          {cancelNotice && (
+            <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+              <AlertCircle className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+              <span>{cancelNotice}</span>
+            </div>
+          )}
+
           {error && (
             <div className="rounded-md border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800">
               {error}
@@ -373,17 +634,39 @@ export function CheckoutPage() {
           <button
             type="button"
             disabled={submitting}
-            onClick={handleWhatsAppOrder}
+            onClick={handleCheckoutSubmit}
             className="flex h-12 w-full items-center justify-center gap-2 rounded-md bg-[#F68B1E] px-5 text-xs font-semibold tracking-wide text-white shadow-sm hover:bg-[#E0760C] disabled:opacity-60 transition-colors cursor-pointer"
           >
-            <MessageCircle className="h-4 w-4 shrink-0" />
-            <span>
-              {submitting ? 'PREPARING YOUR ORDER...' : 'ORDER VIA WHATSAPP'}
-            </span>
+            {paymentChoice === 'paystack' ? (
+              <>
+                <CreditCard className="h-4 w-4 shrink-0" />
+                <span>
+                  {submitting ? 'OPENING PAYSTACK...' : `PAY NOW • ${formatNaira(totalNgn)}`}
+                </span>
+              </>
+            ) : (
+              <>
+                <MessageCircle className="h-4 w-4 shrink-0" />
+                <span>
+                  {submitting ? 'PREPARING YOUR ORDER...' : 'ORDER VIA WHATSAPP'}
+                </span>
+              </>
+            )}
           </button>
 
-          <p className="text-[11px] text-center text-neutral-500">
-            Your order summary, total in Naira (₦), address, and phone number are prepared for instant confirmation via WhatsApp or bank transfer.
+          <p className="flex items-center justify-center gap-1.5 text-[11px] text-center text-neutral-500">
+            {paymentChoice === 'paystack' ? (
+              <>
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
+                <span>
+                  Secured by Paystack Inline (NGN). Charged {formatNaira(totalNgn)} ({nairaToKobo(totalNgn).toLocaleString()} Kobo).
+                </span>
+              </>
+            ) : (
+              <span>
+                Your order summary, total in Naira (₦), address, and phone number are prepared for instant confirmation via WhatsApp or bank transfer.
+              </span>
+            )}
           </p>
         </aside>
       </div>
