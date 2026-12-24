@@ -89,6 +89,8 @@ export function AdminPage() {
   const [form, setForm] = useState<ProductFormState>(EMPTY_FORM);
   const [savingProduct, setSavingProduct] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [uploadError, setUploadError] = useState('');
+  const [uploadSuccess, setUploadSuccess] = useState('');
   const [receiptOrder, setReceiptOrder] = useState<OrderRecord | null>(null);
 
   const adminFetch = useCallback(
@@ -102,7 +104,7 @@ export function AdminPage() {
       if (typeof init.body === 'string' && !headers.has('Content-Type')) {
         headers.set('Content-Type', 'application/json');
       }
-      return fetch(input, { ...init, headers });
+      return fetch(input, { cache: 'no-store', ...init, headers });
     },
     [sessionToken],
   );
@@ -273,40 +275,95 @@ export function AdminPage() {
     }
   };
 
+  const compressImageToPayload = async (
+    file: File,
+  ): Promise<{ mimeType: 'image/jpeg' | 'image/png' | 'image/webp'; dataUrl: string }> => {
+    // Small files under 900KB can upload as-is without re-encoding
+    if (file.size <= 900 * 1024) {
+      const rawUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error('Could not read the selected photo.'));
+        reader.readAsDataURL(file);
+      });
+      return {
+        mimeType: file.type as 'image/jpeg' | 'image/png' | 'image/webp',
+        dataUrl: rawUrl,
+      };
+    }
+
+    const bitmapUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Could not process this image file.'));
+        el.src = bitmapUrl;
+      });
+      const maxDim = 1400;
+      const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+      const targetW = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+      const targetH = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Could not prepare image compressor.');
+      }
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+      const outputMime: 'image/jpeg' | 'image/webp' =
+        file.type === 'image/webp' ? 'image/webp' : 'image/jpeg';
+      const dataUrl = canvas.toDataURL(outputMime, 0.85);
+      return { mimeType: outputMime, dataUrl };
+    } finally {
+      URL.revokeObjectURL(bitmapUrl);
+    }
+  };
+
   const handleImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    // Reset input value so re-selecting the same photo always triggers onChange
+    e.target.value = '';
     if (!file) return;
+    setUploadError('');
+    setUploadSuccess('');
+
     if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      showToast('Please select a JPG, PNG, or WebP photo.', 'error');
+      const msg = 'Please select a JPG, PNG, or WebP photo.';
+      setUploadError(msg);
+      showToast(msg, 'error');
       return;
     }
-    if (file.size > 2 * 1024 * 1024) {
-      showToast('Photo must be smaller than 2MB.', 'error');
+    if (file.size > 12 * 1024 * 1024) {
+      const msg = 'Photo must be smaller than 12MB.';
+      setUploadError(msg);
+      showToast(msg, 'error');
       return;
     }
 
     setUploadingImage(true);
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error('File read failed'));
-        reader.readAsDataURL(file);
-      });
+      const { mimeType, dataUrl } = await compressImageToPayload(file);
 
       const res = await adminFetch('/api/admin/upload-image', {
         method: 'POST',
         body: JSON.stringify({
-          mimeType: file.type,
+          mimeType,
           dataBase64: dataUrl,
         }),
       });
       const payload = await res.json().catch(() => null);
-      if (!res.ok) throw new Error(payload?.error || 'Upload failed');
-      setForm((prev) => ({ ...prev, imageUrl: payload.url }));
+      if (!res.ok) throw new Error(payload?.error || 'Upload failed.');
+      const uploadedUrl = String(payload.url || '');
+      if (!uploadedUrl) throw new Error('Upload completed without an image URL.');
+      setForm((prev) => ({ ...prev, imageUrl: uploadedUrl }));
+      setUploadSuccess('Photo uploaded — click Save Product to publish.');
       showToast('Product photo uploaded successfully.');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Upload failed.', 'error');
+      const msg = err instanceof Error ? err.message : 'Upload failed.';
+      setUploadError(msg);
+      showToast(msg, 'error');
     } finally {
       setUploadingImage(false);
     }
@@ -314,6 +371,7 @@ export function AdminPage() {
 
   const handleSaveProduct = async (e: FormEvent) => {
     e.preventDefault();
+    if (uploadingImage) return;
     setSavingProduct(true);
     try {
       const payload = {
@@ -347,6 +405,8 @@ export function AdminPage() {
       );
       setShowProductForm(false);
       setForm(EMPTY_FORM);
+      setUploadError('');
+      setUploadSuccess('');
       showToast(isEdit ? 'Product updated.' : 'Product added to store.');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Save failed.', 'error');
@@ -832,30 +892,57 @@ export function AdminPage() {
                 />
               </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-12 items-end">
-                <div className="sm:col-span-7">
-                  <label className="block text-xs font-semibold text-neutral-700 mb-1">
-                    Product Photo URL or Upload *
-                  </label>
-                  <input
-                    required
-                    value={form.imageUrl}
-                    onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
-                    className="h-10 w-full rounded-md border border-neutral-300 px-3 text-sm focus:border-[#F68B1E] focus:outline-none"
-                  />
-                </div>
-                <div className="sm:col-span-5">
-                  <label className="flex h-10 items-center justify-center gap-2 rounded-md border border-dashed border-[#F68B1E] bg-orange-50/50 px-3 text-xs font-semibold text-[#F68B1E] hover:bg-orange-50 cursor-pointer">
-                    <Upload className="h-4 w-4" />
-                    <span>{uploadingImage ? 'UPLOADING...' : 'UPLOAD PHOTO (JPG/PNG/WEBP)'}</span>
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-12 items-end">
+                  <div className="sm:col-span-2">
+                    <div className="h-16 w-20 overflow-hidden rounded-md border border-neutral-200 bg-neutral-100">
+                      <ProductImage
+                        src={form.imageUrl}
+                        alt={form.name || 'Product preview'}
+                        fallbackLabel="No photo"
+                        eager
+                      />
+                    </div>
+                  </div>
+                  <div className="sm:col-span-6">
+                    <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                      Product Photo URL or Upload *
+                    </label>
                     <input
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      onChange={handleImageUpload}
-                      className="sr-only"
+                      required
+                      value={form.imageUrl}
+                      onChange={(e) => {
+                        setUploadSuccess('');
+                        setUploadError('');
+                        setForm({ ...form, imageUrl: e.target.value });
+                      }}
+                      className="h-10 w-full rounded-md border border-neutral-300 px-3 text-sm focus:border-[#F68B1E] focus:outline-none"
                     />
-                  </label>
+                  </div>
+                  <div className="sm:col-span-4">
+                    <label
+                      className={`flex h-10 items-center justify-center gap-2 rounded-md border border-dashed border-[#F68B1E] bg-orange-50/50 px-3 text-xs font-semibold text-[#F68B1E] hover:bg-orange-50 ${
+                        uploadingImage ? 'opacity-60 cursor-wait' : 'cursor-pointer'
+                      }`}
+                    >
+                      <Upload className="h-4 w-4 shrink-0" />
+                      <span>{uploadingImage ? 'UPLOADING...' : 'UPLOAD PHOTO'}</span>
+                      <input
+                        type="file"
+                        disabled={uploadingImage}
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={handleImageUpload}
+                        className="sr-only"
+                      />
+                    </label>
+                  </div>
                 </div>
+                {uploadError && (
+                  <p className="text-xs font-medium text-red-700">{uploadError}</p>
+                )}
+                {uploadSuccess && (
+                  <p className="text-xs font-medium text-emerald-700">{uploadSuccess}</p>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-5 text-sm">
@@ -891,14 +978,18 @@ export function AdminPage() {
               <div className="flex items-center gap-3 pt-2">
                 <button
                   type="submit"
-                  disabled={savingProduct}
+                  disabled={savingProduct || uploadingImage}
                   className="h-10 rounded-md bg-[#F68B1E] px-6 text-xs font-semibold text-white hover:bg-[#E0760C] disabled:opacity-60 cursor-pointer"
                 >
-                  {savingProduct ? 'SAVING...' : 'SAVE PRODUCT'}
+                  {savingProduct ? 'SAVING...' : uploadingImage ? 'WAIT FOR UPLOAD...' : 'SAVE PRODUCT'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => setShowProductForm(false)}
+                  onClick={() => {
+                    setShowProductForm(false);
+                    setUploadError('');
+                    setUploadSuccess('');
+                  }}
                   className="h-10 rounded-md border border-neutral-300 px-5 text-xs font-semibold text-[#282828] hover:bg-neutral-50 cursor-pointer"
                 >
                   Cancel
@@ -978,6 +1069,8 @@ export function AdminPage() {
                               isFlashSale: prod.isFlashSale,
                               stockCount: String(prod.stockCount),
                             });
+                            setUploadError('');
+                            setUploadSuccess('');
                             setShowProductForm(true);
                           }}
                           aria-label={`Edit ${prod.name}`}

@@ -43,7 +43,7 @@ export function ShopPage() {
     if (inStockOnly) params.set('inStockOnly', 'true');
     params.set('sort', sort);
 
-    fetch(`/api/products?${params.toString()}`)
+    fetch(`/api/products?${params.toString()}`, { cache: 'no-store' })
       .then((res) => {
         if (!res.ok) throw new Error('Failed to fetch catalog');
         return res.json();

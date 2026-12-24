@@ -34,7 +34,7 @@ export function ProductDetailPage() {
     setLoading(true);
     setQuantity(1);
 
-    fetch(`/api/products/${encodeURIComponent(id)}`)
+    fetch(`/api/products/${encodeURIComponent(id)}`, { cache: 'no-store' })
       .then((res) => {
         if (!res.ok) throw new Error('Not found');
         return res.json();
@@ -45,7 +45,9 @@ export function ProductDetailPage() {
         setProduct(found);
         setSelectedImage(found.imageUrl);
         setError('');
-        return fetch(`/api/products?category=${encodeURIComponent(found.category)}`)
+        return fetch(`/api/products?category=${encodeURIComponent(found.category)}`, {
+          cache: 'no-store',
+        })
           .then((r) => (r.ok ? r.json() : null))
           .then((rel) => {
             if (active && rel?.products) {

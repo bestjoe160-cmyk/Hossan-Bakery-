@@ -108,7 +108,7 @@ export function HomePage() {
   useEffect(() => {
     let active = true;
     setLoading(true);
-    fetch('/api/products')
+    fetch('/api/products', { cache: 'no-store' })
       .then((res) => {
         if (!res.ok) throw new Error('Unable to load products');
         return res.json();

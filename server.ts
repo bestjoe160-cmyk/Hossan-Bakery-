@@ -297,6 +297,7 @@ app.get('/api/media/:id', async (req: Request, res: Response) => {
 });
 
 app.get('/api/products', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
   try {
     const category = typeof req.query['category'] === 'string' ? req.query['category'].trim() : '';
     const search = typeof req.query['search'] === 'string' ? req.query['search'].trim() : '';
@@ -426,6 +427,7 @@ app.get('/api/products', async (req: Request, res: Response) => {
 });
 
 app.get('/api/products/:idOrSlug', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
   try {
     const raw = (req.params['idOrSlug'] || '').trim();
     if (!raw) {
@@ -1243,6 +1245,7 @@ app.get('/api/admin/messages', requireAdmin, async (_req: AuthRequest, res: Resp
 });
 
 app.get('/api/admin/products', requireAdmin, async (_req: AuthRequest, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
   try {
     const sbAdmin = await resolveSupabaseAdminClient();
     if (sbAdmin) {
@@ -1507,6 +1510,11 @@ app.post('/api/admin/upload-image', requireAdmin, async (req: AuthRequest, res: 
           res.status(201).json({ url: publicData.publicUrl });
           return;
         }
+      } else {
+        console.warn(
+          'Supabase Storage upload failed, falling back to media_uploads table:',
+          formatSupabaseError(storageErr),
+        );
       }
       const { data: inserted, error: dbErr } = await sbAdmin
         .from('media_uploads')
@@ -1565,11 +1573,80 @@ async function startServer() {
   });
 }
 
+async function syncLegacyMediaToSupabaseStorage(): Promise<void> {
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (!sbAdmin) return;
+    const { data: legacyRows, error } = await sbAdmin
+      .from('products')
+      .select('id,image_url,gallery_urls')
+      .like('image_url', '/api/media/%');
+    if (error || !Array.isArray(legacyRows) || legacyRows.length === 0) return;
+
+    for (const row of legacyRows) {
+      const match = /^\/api\/media\/(\d+)$/.exec(String(row.image_url || ''));
+      if (!match) continue;
+      const mediaId = Number(match[1]);
+      if (!Number.isInteger(mediaId) || mediaId <= 0) continue;
+
+      const mediaRows = await db
+        .select()
+        .from(mediaUploads)
+        .where(eq(mediaUploads.id, mediaId))
+        .limit(1);
+      const localMedia = mediaRows[0];
+      if (!localMedia || !ALLOWED_IMAGE_MIMES.has(localMedia.mimeType)) continue;
+
+      const ext =
+        localMedia.mimeType === 'image/png'
+          ? 'png'
+          : localMedia.mimeType === 'image/webp'
+            ? 'webp'
+            : 'jpg';
+      const filename = `migrated-media-${mediaId}.${ext}`;
+      const buffer = Buffer.from(localMedia.dataBase64, 'base64');
+
+      const { error: uploadErr } = await sbAdmin.storage
+        .from('product-images')
+        .upload(filename, buffer, {
+          contentType: localMedia.mimeType,
+          upsert: true,
+        });
+      if (uploadErr) {
+        console.warn(
+          `Could not migrate media/${mediaId} to Supabase Storage:`,
+          formatSupabaseError(uploadErr),
+        );
+        continue;
+      }
+
+      const { data: pubData } = sbAdmin.storage
+        .from('product-images')
+        .getPublicUrl(filename);
+      if (!pubData?.publicUrl) continue;
+
+      await sbAdmin
+        .from('products')
+        .update({
+          image_url: pubData.publicUrl,
+          gallery_urls: JSON.stringify([pubData.publicUrl]),
+        })
+        .eq('id', row.id);
+    }
+  } catch (err) {
+    console.warn('Legacy media sync skipped:', formatSupabaseError(err));
+  }
+}
+
 export default app;
 
 if (!process.env['VERCEL']) {
-  startServer().catch((error) => {
-    console.error('Server failed to start:', error);
-    process.exit(1);
-  });
+  startServer()
+    .then(() => {
+      void syncLegacyMediaToSupabaseStorage();
+    })
+    .catch((error) => {
+      console.error('Server failed to start:', error);
+      process.exit(1);
+    });
 }

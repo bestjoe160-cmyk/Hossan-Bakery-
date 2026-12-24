@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Gift } from 'lucide-react';
 import { sanitizeImageUrl } from '../lib/format';
 
@@ -7,6 +7,7 @@ interface ProductImageProps {
   alt: string;
   className?: string;
   fallbackLabel?: string;
+  eager?: boolean;
 }
 
 export function ProductImage({
@@ -14,9 +15,15 @@ export function ProductImage({
   alt,
   className = 'h-full w-full object-cover',
   fallbackLabel,
+  eager = false,
 }: ProductImageProps) {
   const safeSrc = sanitizeImageUrl(src);
   const [failed, setFailed] = useState(false);
+
+  // Reset error state whenever the image URL changes (e.g., after uploading a new photo)
+  useEffect(() => {
+    setFailed(false);
+  }, [safeSrc]);
 
   if (!safeSrc || failed) {
     return (
@@ -31,11 +38,12 @@ export function ProductImage({
 
   return (
     <img
+      key={safeSrc}
       src={safeSrc}
       alt={alt}
       referrerPolicy="no-referrer"
       className={className}
-      loading="lazy"
+      loading={eager ? 'eager' : 'lazy'}
       onError={() => setFailed(true)}
     />
   );
