@@ -66,6 +66,7 @@ const VALID_CATEGORIES = [
   'Custom Cakes',
   'Gift Hampers',
   'Candles, Mugs & Apparel',
+  'Small Chops & Platters',
 ] as const;
 
 const VALID_TRACKING_STATUSES = [
@@ -1660,6 +1661,8 @@ async function syncExpandedPastryCatalogToSupabase(): Promise<void> {
       'double-chocolate-muffins-box-4',
       'classic-vanilla-glazed-donuts-box-6',
       'crunchy-nigerian-chin-chin-jar',
+      'classic-small-chops-party-platter',
+      'executive-event-small-chops-box',
     ];
 
     const { data: existingRows, error: fetchErr } = await sbAdmin
@@ -1681,6 +1684,7 @@ async function syncExpandedPastryCatalogToSupabase(): Promise<void> {
       '/src/assets/images/pastry_red_velvet_cupcakes_1798093097300.jpg': 'pastry-red-velvet-cupcakes.jpg',
       '/src/assets/images/pastry_chocolate_muffins_1798093098623.jpg': 'pastry-chocolate-muffins.jpg',
       '/src/assets/images/pastry_glazed_donuts_1798093096985.jpg': 'pastry-glazed-donuts.jpg',
+      '/src/assets/images/category_small_chops_platters_1798093761549.jpg': 'category-small-chops-platters.jpg',
     };
 
     const uploadedUrls: Record<string, string> = {};

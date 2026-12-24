@@ -12,6 +12,7 @@ import {
   MessageCircle,
   Truck,
   ArrowRight,
+  UtensilsCrossed,
 } from 'lucide-react';
 import { ProductCard } from '../components/ProductCard';
 import { ProductImage } from '../components/ProductImage';
@@ -120,6 +121,12 @@ const CATEGORY_CARDS = [
     image: HERO_IMAGES.candlesMugs,
     icon: Flame,
   },
+  {
+    name: 'Small Chops & Platters',
+    subtitle: 'Event boxes & party packs',
+    image: HERO_IMAGES.smallChops,
+    icon: UtensilsCrossed,
+  },
 ];
 
 const CATEGORY_ICONS: Record<string, typeof Croissant> = {
@@ -128,6 +135,7 @@ const CATEGORY_ICONS: Record<string, typeof Croissant> = {
   'Custom Cakes': CakeSlice,
   'Gift Hampers': Gift,
   'Candles, Mugs & Apparel': Flame,
+  'Small Chops & Platters': UtensilsCrossed,
 };
 
 export function HomePage() {
@@ -383,7 +391,7 @@ export function HomePage() {
           </Link>
         </div>
 
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
           {CATEGORY_CARDS.map((cat) => (
             <Link
               key={cat.name}

@@ -27,6 +27,7 @@ const IMG_SAUSAGE_ROLLS = '/src/assets/images/pastry_sausage_rolls_1798093095772
 const IMG_RED_VELVET = '/src/assets/images/pastry_red_velvet_cupcakes_1798093097300.jpg';
 const IMG_CHOC_MUFFINS = '/src/assets/images/pastry_chocolate_muffins_1798093098623.jpg';
 const IMG_GLAZED_DONUTS = '/src/assets/images/pastry_glazed_donuts_1798093096985.jpg';
+const IMG_SMALL_CHOPS = '/src/assets/images/category_small_chops_platters_1798093761549.jpg';
 
 export const STARTER_PRODUCTS: SeedProduct[] = [
   {
@@ -351,5 +352,39 @@ export const STARTER_PRODUCTS: SeedProduct[] = [
     isFlashSale: true,
     stockCount: 40,
     deliveryEstimate: 'Same-day Auchi dispatch | 1–3 days interstate',
+  },
+  {
+    slug: 'classic-small-chops-party-platter',
+    name: 'Classic Small Chops Party Platter (Serves 10)',
+    category: 'Small Chops & Platters',
+    description:
+      'Generous wooden-board style party platter loaded with crisp golden beef samosas, flaky spring rolls, warm puff-puff, spiced grilled skewers, and mini savory sausage rolls with pepper sauce dip.',
+    priceNgn: 18500,
+    comparePriceNgn: 21000,
+    imageUrl: IMG_SMALL_CHOPS,
+    galleryUrls: JSON.stringify([IMG_SMALL_CHOPS, IMG_SAUSAGE_ROLLS]),
+    badge: 'Party Pack',
+    inStock: true,
+    featured: true,
+    isFlashSale: true,
+    stockCount: 15,
+    deliveryEstimate: 'Same-day Auchi dispatch | 24 hrs for bulk events',
+  },
+  {
+    slug: 'executive-event-small-chops-box',
+    name: 'Executive Event Small Chops Box (25 pcs)',
+    category: 'Small Chops & Platters',
+    description:
+      'Neat grab-and-go event box packed with golden samosas, spring rolls, soft puff-puff, and mini sausage rolls—ideal for office meetings, celebrations, and birthdays across Auchi.',
+    priceNgn: 14000,
+    comparePriceNgn: 16000,
+    imageUrl: IMG_SMALL_CHOPS,
+    galleryUrls: JSON.stringify([IMG_SMALL_CHOPS, IMG_PASTRIES]),
+    badge: 'Event Box',
+    inStock: true,
+    featured: false,
+    isFlashSale: true,
+    stockCount: 20,
+    deliveryEstimate: 'Same-day Auchi dispatch | Pickup ready in 2 hrs',
   },
 ];

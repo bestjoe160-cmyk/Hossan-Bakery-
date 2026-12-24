@@ -12,6 +12,7 @@ export const CATEGORIES = [
   'Custom Cakes',
   'Gift Hampers',
   'Candles, Mugs & Apparel',
+  'Small Chops & Platters',
 ] as const;
 
 export type ProductCategory = (typeof CATEGORIES)[number];
@@ -85,4 +86,5 @@ export const HERO_IMAGES = {
   redVelvetCupcakes: '/src/assets/images/pastry_red_velvet_cupcakes_1798093097300.jpg',
   chocolateMuffins: '/src/assets/images/pastry_chocolate_muffins_1798093098623.jpg',
   glazedDonuts: '/src/assets/images/pastry_glazed_donuts_1798093096985.jpg',
+  smallChops: '/src/assets/images/category_small_chops_platters_1798093761549.jpg',
 } as const;
