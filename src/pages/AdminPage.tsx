@@ -91,7 +91,61 @@ export function AdminPage() {
   const [uploadingImage, setUploadingImage] = useState(false);
   const [uploadError, setUploadError] = useState('');
   const [uploadSuccess, setUploadSuccess] = useState('');
+  const [formError, setFormError] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [receiptOrder, setReceiptOrder] = useState<OrderRecord | null>(null);
+
+  const handleUnauthorized = useCallback(() => {
+    setSessionToken(null);
+    setShowProductForm(false);
+    setAuthError('Your session expired. Please enter the admin password again.');
+  }, []);
+
+  const openAddProductModal = () => {
+    setForm(EMPTY_FORM);
+    setFormError('');
+    setUploadError('');
+    setUploadSuccess('');
+    setShowProductForm(true);
+  };
+
+  const openEditProductModal = (prod: Product) => {
+    setForm({
+      id: prod.id,
+      name: prod.name,
+      category: prod.category,
+      description: prod.description,
+      priceNgn: String(prod.priceNgn),
+      comparePriceNgn: prod.comparePriceNgn ? String(prod.comparePriceNgn) : '',
+      imageUrl: prod.imageUrl,
+      badge: prod.badge || '',
+      inStock: prod.inStock,
+      featured: prod.featured,
+      isFlashSale: prod.isFlashSale,
+      stockCount: String(prod.stockCount ?? 20),
+    });
+    setFormError('');
+    setUploadError('');
+    setUploadSuccess('');
+    setShowProductForm(true);
+  };
+
+  const closeProductModal = useCallback(() => {
+    if (savingProduct || uploadingImage) return;
+    setShowProductForm(false);
+    setFormError('');
+    setUploadError('');
+    setUploadSuccess('');
+  }, [savingProduct, uploadingImage]);
+
+  useEffect(() => {
+    if (!showProductForm) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeProductModal();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showProductForm, closeProductModal]);
 
   const adminFetch = useCallback(
     async (input: string, init: RequestInit = {}, overrideToken?: string) => {
@@ -221,6 +275,10 @@ export function AdminPage() {
         method: 'PATCH',
         body: JSON.stringify(patch),
       });
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
       if (!res.ok) throw new Error('Update failed');
       const updated: OrderRecord = (await res.json()).order;
       setOrders((prev) => prev.map((o) => (o.id === orderId ? updated : o)));
@@ -238,9 +296,15 @@ export function AdminPage() {
         method: 'PATCH',
         body: JSON.stringify({ status }),
       });
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
       if (!res.ok) throw new Error('Update failed');
       const updated: CakeInquiryRecord = (await res.json()).inquiry;
       setInquiries((prev) => prev.map((i) => (i.id === inquiryId ? updated : i)));
+      const ovRes = await adminFetch('/api/admin/overview');
+      if (ovRes.ok) setOverview((await ovRes.json()).overview);
       showToast(`Cake request ${updated.referenceCode} marked ${status}.`);
     } catch {
       showToast('Unable to update cake request.', 'error');
@@ -253,9 +317,15 @@ export function AdminPage() {
         method: 'PATCH',
         body: JSON.stringify({ inStock: !product.inStock }),
       });
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
       if (!res.ok) throw new Error('Toggle failed');
       const updated: Product = (await res.json()).product;
       setProducts((prev) => prev.map((p) => (p.id === product.id ? updated : p)));
+      const ovRes = await adminFetch('/api/admin/overview');
+      if (ovRes.ok) setOverview((await ovRes.json()).overview);
       showToast(`${updated.name} marked ${updated.inStock ? 'In Stock' : 'Sold Out'}.`);
     } catch {
       showToast('Could not update stock status.', 'error');
@@ -267,8 +337,15 @@ export function AdminPage() {
       const res = await adminFetch(`/api/admin/products/${product.id}`, {
         method: 'DELETE',
       });
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
       if (!res.ok) throw new Error('Delete failed');
       setProducts((prev) => prev.filter((p) => p.id !== product.id));
+      setConfirmDeleteId(null);
+      const ovRes = await adminFetch('/api/admin/overview');
+      if (ovRes.ok) setOverview((await ovRes.json()).overview);
       showToast(`Deleted "${product.name}".`, 'info');
     } catch {
       showToast('Could not delete product.', 'error');
@@ -354,6 +431,10 @@ export function AdminPage() {
         }),
       });
       const payload = await res.json().catch(() => null);
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
       if (!res.ok) throw new Error(payload?.error || 'Upload failed.');
       const uploadedUrl = String(payload.url || '');
       if (!uploadedUrl) throw new Error('Upload completed without an image URL.');
@@ -369,25 +450,59 @@ export function AdminPage() {
     }
   };
 
+  const parseWholeNaira = (raw: string): number | null => {
+    const cleaned = raw.replace(/[₦,\s]/g, '').trim();
+    if (!cleaned) return null;
+    const num = Number(cleaned);
+    if (!Number.isFinite(num)) return NaN;
+    return Math.round(num);
+  };
+
   const handleSaveProduct = async (e: FormEvent) => {
     e.preventDefault();
     if (uploadingImage) return;
+    setFormError('');
+
+    const parsedPrice = parseWholeNaira(form.priceNgn);
+    if (parsedPrice === null || Number.isNaN(parsedPrice) || parsedPrice < 1) {
+      setFormError('Please enter a valid selling price (e.g., 1500).');
+      return;
+    }
+
+    const parsedCompare = parseWholeNaira(form.comparePriceNgn);
+    if (Number.isNaN(parsedCompare) || (parsedCompare !== null && parsedCompare < 0)) {
+      setFormError('Compare price must be a valid Naira amount or left empty.');
+      return;
+    }
+    const cleanCompare = parsedCompare && parsedCompare > 0 ? parsedCompare : null;
+
+    if (form.name.trim().length < 2) {
+      setFormError('Product name must be at least 2 characters.');
+      return;
+    }
+    if (form.description.trim().length < 2) {
+      setFormError('Please enter a short description (at least 2 characters).');
+      return;
+    }
+    if (!form.imageUrl.trim()) {
+      setFormError('Please provide a photo URL or upload a product photo.');
+      return;
+    }
+
     setSavingProduct(true);
     try {
       const payload = {
         name: form.name.trim(),
         category: form.category,
         description: form.description.trim(),
-        priceNgn: Number(form.priceNgn),
-        comparePriceNgn: form.comparePriceNgn.trim()
-          ? Number(form.comparePriceNgn)
-          : null,
+        priceNgn: parsedPrice,
+        comparePriceNgn: cleanCompare,
         imageUrl: form.imageUrl.trim(),
         badge: form.badge.trim() || null,
         inStock: form.inStock,
         featured: form.featured,
         isFlashSale: form.isFlashSale,
-        stockCount: Number(form.stockCount) || 0,
+        stockCount: Math.max(0, Math.round(Number(form.stockCount) || 0)),
       };
       const isEdit = form.id !== null;
       const res = await adminFetch(
@@ -398,6 +513,10 @@ export function AdminPage() {
         },
       );
       const data = await res.json().catch(() => null);
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
       if (!res.ok) throw new Error(data?.error || 'Could not save product.');
       const saved: Product = data.product;
       setProducts((prev) =>
@@ -405,11 +524,16 @@ export function AdminPage() {
       );
       setShowProductForm(false);
       setForm(EMPTY_FORM);
+      setFormError('');
       setUploadError('');
       setUploadSuccess('');
+      const ovRes = await adminFetch('/api/admin/overview');
+      if (ovRes.ok) setOverview((await ovRes.json()).overview);
       showToast(isEdit ? 'Product updated.' : 'Product added to store.');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Save failed.', 'error');
+      const msg = err instanceof Error ? err.message : 'Save failed.';
+      setFormError(msg);
+      showToast(msg, 'error');
     } finally {
       setSavingProduct(false);
     }
@@ -782,221 +906,13 @@ export function AdminPage() {
             </h2>
             <button
               type="button"
-              onClick={() => {
-                setForm(EMPTY_FORM);
-                setShowProductForm(true);
-              }}
+              onClick={openAddProductModal}
               className="inline-flex h-9 items-center gap-1.5 rounded-md bg-[#F68B1E] px-4 text-xs font-semibold text-white hover:bg-[#E0760C] cursor-pointer"
             >
               <Plus className="h-4 w-4" />
               <span>Add Product</span>
             </button>
           </div>
-
-          {showProductForm && (
-            <form
-              onSubmit={handleSaveProduct}
-              className="rounded-lg bg-white p-6 shadow-sm space-y-4 border border-[#F68B1E]/30"
-            >
-              <div className="flex items-center justify-between">
-                <h3 className="font-display text-base font-bold text-[#282828]">
-                  {form.id ? 'Edit Product' : 'Add New Product'}
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setShowProductForm(false)}
-                  aria-label="Close product form"
-                  className="p-1 text-neutral-500 hover:text-[#282828] cursor-pointer"
-                >
-                  <X className="h-5 w-5" />
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="block text-xs font-semibold text-neutral-700 mb-1">
-                    Product Name *
-                  </label>
-                  <input
-                    required
-                    value={form.name}
-                    onChange={(e) => setForm({ ...form, name: e.target.value })}
-                    className="h-10 w-full rounded-md border border-neutral-300 px-3 text-sm focus:border-[#F68B1E] focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-neutral-700 mb-1">
-                    Category *
-                  </label>
-                  <select
-                    value={form.category}
-                    onChange={(e) => setForm({ ...form, category: e.target.value })}
-                    className="h-10 w-full rounded-md border border-neutral-300 bg-white px-3 text-sm focus:border-[#F68B1E] focus:outline-none"
-                  >
-                    {CATEGORIES.map((cat) => (
-                      <option key={cat} value={cat}>{cat}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                <div>
-                  <label className="block text-xs font-semibold text-neutral-700 mb-1">
-                    Selling Price (₦) *
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    min={100}
-                    value={form.priceNgn}
-                    onChange={(e) => setForm({ ...form, priceNgn: e.target.value })}
-                    className="h-10 w-full rounded-md border border-neutral-300 px-3 text-sm tabular-nums focus:border-[#F68B1E] focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-neutral-700 mb-1">
-                    Regular / Compare Price (₦)
-                  </label>
-                  <input
-                    type="number"
-                    min={100}
-                    value={form.comparePriceNgn}
-                    onChange={(e) => setForm({ ...form, comparePriceNgn: e.target.value })}
-                    className="h-10 w-full rounded-md border border-neutral-300 px-3 text-sm tabular-nums focus:border-[#F68B1E] focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-neutral-700 mb-1">
-                    Short Label (optional)
-                  </label>
-                  <input
-                    value={form.badge}
-                    onChange={(e) => setForm({ ...form, badge: e.target.value })}
-                    placeholder="Fresh Today"
-                    className="h-10 w-full rounded-md border border-neutral-300 px-3 text-sm focus:border-[#F68B1E] focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-neutral-700 mb-1">
-                  Description *
-                </label>
-                <textarea
-                  required
-                  rows={2}
-                  value={form.description}
-                  onChange={(e) => setForm({ ...form, description: e.target.value })}
-                  className="w-full rounded-md border border-neutral-300 p-3 text-sm focus:border-[#F68B1E] focus:outline-none"
-                />
-              </div>
-
-              <div className="space-y-2.5">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-12 items-end">
-                  <div className="sm:col-span-2">
-                    <div className="h-16 w-20 overflow-hidden rounded-md border border-neutral-200 bg-neutral-100">
-                      <ProductImage
-                        src={form.imageUrl}
-                        alt={form.name || 'Product preview'}
-                        fallbackLabel="No photo"
-                        eager
-                      />
-                    </div>
-                  </div>
-                  <div className="sm:col-span-6">
-                    <label className="block text-xs font-semibold text-neutral-700 mb-1">
-                      Product Photo URL or Upload *
-                    </label>
-                    <input
-                      required
-                      value={form.imageUrl}
-                      onChange={(e) => {
-                        setUploadSuccess('');
-                        setUploadError('');
-                        setForm({ ...form, imageUrl: e.target.value });
-                      }}
-                      className="h-10 w-full rounded-md border border-neutral-300 px-3 text-sm focus:border-[#F68B1E] focus:outline-none"
-                    />
-                  </div>
-                  <div className="sm:col-span-4">
-                    <label
-                      className={`flex h-10 items-center justify-center gap-2 rounded-md border border-dashed border-[#F68B1E] bg-orange-50/50 px-3 text-xs font-semibold text-[#F68B1E] hover:bg-orange-50 ${
-                        uploadingImage ? 'opacity-60 cursor-wait' : 'cursor-pointer'
-                      }`}
-                    >
-                      <Upload className="h-4 w-4 shrink-0" />
-                      <span>{uploadingImage ? 'UPLOADING...' : 'UPLOAD PHOTO'}</span>
-                      <input
-                        type="file"
-                        disabled={uploadingImage}
-                        accept="image/jpeg,image/png,image/webp"
-                        onChange={handleImageUpload}
-                        className="sr-only"
-                      />
-                    </label>
-                  </div>
-                </div>
-                {uploadError && (
-                  <p className="text-xs font-medium text-red-700">{uploadError}</p>
-                )}
-                {uploadSuccess && (
-                  <p className="text-xs font-medium text-emerald-700">{uploadSuccess}</p>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-5 text-sm">
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={form.inStock}
-                    onChange={(e) => setForm({ ...form, inStock: e.target.checked })}
-                    className="accent-[#F68B1E]"
-                  />
-                  <span>In Stock</span>
-                </label>
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={form.featured}
-                    onChange={(e) => setForm({ ...form, featured: e.target.checked })}
-                    className="accent-[#F68B1E]"
-                  />
-                  <span>Featured (Top Selling)</span>
-                </label>
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={form.isFlashSale}
-                    onChange={(e) => setForm({ ...form, isFlashSale: e.target.checked })}
-                    className="accent-[#F68B1E]"
-                  />
-                  <span>Today&apos;s Fresh Bakes Shelf</span>
-                </label>
-              </div>
-
-              <div className="flex items-center gap-3 pt-2">
-                <button
-                  type="submit"
-                  disabled={savingProduct || uploadingImage}
-                  className="h-10 rounded-md bg-[#F68B1E] px-6 text-xs font-semibold text-white hover:bg-[#E0760C] disabled:opacity-60 cursor-pointer"
-                >
-                  {savingProduct ? 'SAVING...' : uploadingImage ? 'WAIT FOR UPLOAD...' : 'SAVE PRODUCT'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowProductForm(false);
-                    setUploadError('');
-                    setUploadSuccess('');
-                  }}
-                  className="h-10 rounded-md border border-neutral-300 px-5 text-xs font-semibold text-[#282828] hover:bg-neutral-50 cursor-pointer"
-                >
-                  Cancel
-                </button>
-              </div>
-            </form>
-          )}
 
           <div className="rounded-lg bg-white shadow-sm overflow-x-auto">
             <table className="w-full text-left text-sm">
@@ -1011,7 +927,12 @@ export function AdminPage() {
               </thead>
               <tbody className="divide-y divide-neutral-100">
                 {products.map((prod) => (
-                  <tr key={prod.id} className="hover:bg-neutral-50/70">
+                  <tr
+                    key={prod.id}
+                    className={`hover:bg-neutral-50/70 ${
+                      showProductForm && form.id === prod.id ? 'bg-orange-50/60' : ''
+                    }`}
+                  >
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-3">
                         <div className="h-11 w-14 shrink-0 overflow-hidden rounded bg-neutral-100">
@@ -1052,40 +973,41 @@ export function AdminPage() {
                       <div className="inline-flex items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => {
-                            setForm({
-                              id: prod.id,
-                              name: prod.name,
-                              category: prod.category,
-                              description: prod.description,
-                              priceNgn: String(prod.priceNgn),
-                              comparePriceNgn: prod.comparePriceNgn
-                                ? String(prod.comparePriceNgn)
-                                : '',
-                              imageUrl: prod.imageUrl,
-                              badge: prod.badge || '',
-                              inStock: prod.inStock,
-                              featured: prod.featured,
-                              isFlashSale: prod.isFlashSale,
-                              stockCount: String(prod.stockCount),
-                            });
-                            setUploadError('');
-                            setUploadSuccess('');
-                            setShowProductForm(true);
-                          }}
+                          onClick={() => openEditProductModal(prod)}
+                          title={`Edit ${prod.name}`}
                           aria-label={`Edit ${prod.name}`}
-                          className="rounded p-1.5 text-neutral-500 hover:bg-neutral-100 hover:text-[#F68B1E] cursor-pointer"
+                          className="rounded-md p-2 text-neutral-600 hover:bg-orange-50 hover:text-[#F68B1E] cursor-pointer"
                         >
                           <Pencil className="h-4 w-4" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteProduct(prod)}
-                          aria-label={`Delete ${prod.name}`}
-                          className="rounded p-1.5 text-neutral-500 hover:bg-red-50 hover:text-red-600 cursor-pointer"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                        {confirmDeleteId === prod.id ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteProduct(prod)}
+                              className="rounded bg-red-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-red-700 cursor-pointer"
+                            >
+                              Delete
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="rounded border border-neutral-300 px-2 py-1 text-[11px] font-semibold text-neutral-600 hover:bg-neutral-100 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(prod.id)}
+                            title={`Delete ${prod.name}`}
+                            aria-label={`Delete ${prod.name}`}
+                            className="rounded-md p-2 text-neutral-500 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -1094,6 +1016,235 @@ export function AdminPage() {
             </table>
           </div>
         </section>
+      )}
+
+      {/* Add / Edit Product Modal (always centered on screen) */}
+      {showProductForm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <button
+            type="button"
+            aria-label="Close product form backdrop"
+            onClick={closeProductModal}
+            className="no-print absolute inset-0 bg-black/50 backdrop-blur-[1px] cursor-pointer"
+          />
+          <form
+            onSubmit={handleSaveProduct}
+            noValidate
+            className="relative z-10 max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-lg bg-white p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-neutral-100 pb-3">
+              <h3 className="font-display text-base font-bold text-[#282828]">
+                {form.id ? 'Edit Product' : 'Add New Product'}
+              </h3>
+              <button
+                type="button"
+                onClick={closeProductModal}
+                aria-label="Close product form"
+                className="rounded-md p-1.5 text-neutral-500 hover:bg-neutral-100 hover:text-[#282828] cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {formError && (
+              <div className="rounded-md border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-800">
+                {formError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                  Product Name *
+                </label>
+                <input
+                  required
+                  value={form.name}
+                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  className="h-10 w-full rounded-md border border-neutral-300 px-3 text-sm focus:border-[#F68B1E] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                  Category *
+                </label>
+                <select
+                  value={form.category}
+                  onChange={(e) => setForm({ ...form, category: e.target.value })}
+                  className="h-10 w-full rounded-md border border-neutral-300 bg-white px-3 text-sm focus:border-[#F68B1E] focus:outline-none"
+                >
+                  {CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>{cat}</option>
+                  ))}
+                  {!CATEGORIES.includes(form.category as (typeof CATEGORIES)[number]) && form.category && (
+                    <option value={form.category}>{form.category}</option>
+                  )}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div>
+                <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                  Selling Price (₦) *
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  required
+                  value={form.priceNgn}
+                  onChange={(e) => setForm({ ...form, priceNgn: e.target.value })}
+                  placeholder="e.g., 2500"
+                  className="h-10 w-full rounded-md border border-neutral-300 px-3 text-sm tabular-nums focus:border-[#F68B1E] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                  Regular / Compare Price (₦)
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={form.comparePriceNgn}
+                  onChange={(e) => setForm({ ...form, comparePriceNgn: e.target.value })}
+                  placeholder="Optional"
+                  className="h-10 w-full rounded-md border border-neutral-300 px-3 text-sm tabular-nums focus:border-[#F68B1E] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                  Short Label (optional)
+                </label>
+                <input
+                  value={form.badge}
+                  onChange={(e) => setForm({ ...form, badge: e.target.value })}
+                  placeholder="Fresh Today"
+                  className="h-10 w-full rounded-md border border-neutral-300 px-3 text-sm focus:border-[#F68B1E] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                Description *
+              </label>
+              <textarea
+                required
+                rows={2}
+                value={form.description}
+                onChange={(e) => setForm({ ...form, description: e.target.value })}
+                className="w-full rounded-md border border-neutral-300 p-3 text-sm focus:border-[#F68B1E] focus:outline-none"
+              />
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-12 items-end">
+                <div className="sm:col-span-2">
+                  <div className="h-16 w-20 overflow-hidden rounded-md border border-neutral-200 bg-neutral-100">
+                    <ProductImage
+                      src={form.imageUrl}
+                      alt={form.name || 'Product preview'}
+                      fallbackLabel="No photo"
+                      eager
+                    />
+                  </div>
+                </div>
+                <div className="sm:col-span-6">
+                  <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                    Product Photo URL or Upload *
+                  </label>
+                  <input
+                    required
+                    value={form.imageUrl}
+                    onChange={(e) => {
+                      setUploadSuccess('');
+                      setUploadError('');
+                      setForm({ ...form, imageUrl: e.target.value });
+                    }}
+                    className="h-10 w-full rounded-md border border-neutral-300 px-3 text-sm focus:border-[#F68B1E] focus:outline-none"
+                  />
+                </div>
+                <div className="sm:col-span-4">
+                  <label
+                    className={`flex h-10 items-center justify-center gap-2 rounded-md border border-dashed border-[#F68B1E] bg-orange-50/50 px-3 text-xs font-semibold text-[#F68B1E] hover:bg-orange-50 ${
+                      uploadingImage ? 'opacity-60 cursor-wait' : 'cursor-pointer'
+                    }`}
+                  >
+                    <Upload className="h-4 w-4 shrink-0" />
+                    <span>{uploadingImage ? 'UPLOADING...' : 'UPLOAD PHOTO'}</span>
+                    <input
+                      type="file"
+                      disabled={uploadingImage}
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={handleImageUpload}
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
+              </div>
+              {uploadError && (
+                <p className="text-xs font-medium text-red-700">{uploadError}</p>
+              )}
+              {uploadSuccess && (
+                <p className="text-xs font-medium text-emerald-700">{uploadSuccess}</p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-5 text-sm">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.inStock}
+                  onChange={(e) => setForm({ ...form, inStock: e.target.checked })}
+                  className="accent-[#F68B1E]"
+                />
+                <span>In Stock</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.featured}
+                  onChange={(e) => setForm({ ...form, featured: e.target.checked })}
+                  className="accent-[#F68B1E]"
+                />
+                <span>Featured (Top Selling)</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.isFlashSale}
+                  onChange={(e) => setForm({ ...form, isFlashSale: e.target.checked })}
+                  className="accent-[#F68B1E]"
+                />
+                <span>Today&apos;s Fresh Bakes Shelf</span>
+              </label>
+            </div>
+
+            <div className="flex items-center gap-3 border-t border-neutral-100 pt-3">
+              <button
+                type="submit"
+                disabled={savingProduct || uploadingImage}
+                className="h-10 rounded-md bg-[#F68B1E] px-6 text-xs font-semibold text-white hover:bg-[#E0760C] disabled:opacity-60 cursor-pointer"
+              >
+                {savingProduct
+                  ? 'SAVING...'
+                  : uploadingImage
+                    ? 'WAIT FOR UPLOAD...'
+                    : form.id
+                      ? 'SAVE CHANGES'
+                      : 'SAVE PRODUCT'}
+              </button>
+              <button
+                type="button"
+                onClick={closeProductModal}
+                disabled={savingProduct || uploadingImage}
+                className="h-10 rounded-md border border-neutral-300 px-5 text-xs font-semibold text-[#282828] hover:bg-neutral-50 disabled:opacity-60 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {/* TAB 4: SALES OVERVIEW */}

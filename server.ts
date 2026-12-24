@@ -1278,12 +1278,18 @@ function isSafeImagePath(url: string): boolean {
 }
 
 const productWriteSchema = z.object({
-  name: z.string().trim().min(2).max(140),
+  name: z.string().trim().min(2, 'Product name must be at least 2 characters.').max(140),
   category: z.enum(VALID_CATEGORIES),
-  description: z.string().trim().min(5).max(1500),
-  priceNgn: z.number().int().min(100).max(50_000_000),
-  comparePriceNgn: z.number().int().min(100).max(50_000_000).nullable().optional(),
-  imageUrl: z.string().trim().min(1).max(500).refine(isSafeImagePath, {
+  description: z.string().trim().min(2, 'Description must be at least 2 characters.').max(1500),
+  priceNgn: z.number().int('Price must be a whole Naira amount.').min(1, 'Selling price must be at least ₦1.').max(50_000_000),
+  comparePriceNgn: z
+    .number()
+    .int('Compare price must be a whole Naira amount.')
+    .min(1, 'Compare price must be at least ₦1 or left empty.')
+    .max(50_000_000)
+    .nullable()
+    .optional(),
+  imageUrl: z.string().trim().min(1, 'Product photo URL is required.').max(1000).refine(isSafeImagePath, {
     message: 'Image URL must be a valid https/http URL or uploaded asset path.',
   }),
   badge: z.string().trim().max(32).nullable().optional(),
@@ -1301,7 +1307,8 @@ const productWriteSchema = z.object({
 app.post('/api/admin/products', requireAdmin, async (req: AuthRequest, res: Response) => {
   const parsed = productWriteSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Please check all product details before saving.' });
+    const firstMsg = parsed.error.issues[0]?.message || 'Please check all product details before saving.';
+    res.status(400).json({ error: firstMsg });
     return;
   }
   try {
@@ -1369,7 +1376,8 @@ app.patch('/api/admin/products/:id', requireAdmin, async (req: AuthRequest, res:
   }
   const parsed = productWriteSchema.partial().safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Please check the updated product fields.' });
+    const firstMsg = parsed.error.issues[0]?.message || 'Please check the updated product fields.';
+    res.status(400).json({ error: firstMsg });
     return;
   }
   try {
