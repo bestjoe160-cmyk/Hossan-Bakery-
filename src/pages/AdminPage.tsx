@@ -137,7 +137,12 @@ export function AdminPage() {
           adminFetch('/api/admin/cake-inquiries', {}, overrideToken),
           adminFetch('/api/admin/products', {}, overrideToken),
         ]);
-        if (ovRes.status === 401) {
+        if (
+          ovRes.status === 401 ||
+          ordRes.status === 401 ||
+          inqRes.status === 401 ||
+          prodRes.status === 401
+        ) {
           setSessionToken(null);
           setAuthError('Your session expired. Please enter the admin password again.');
           return;

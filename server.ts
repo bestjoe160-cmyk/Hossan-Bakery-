@@ -912,7 +912,7 @@ app.post('/api/admin/setup', async (req: Request, res: Response) => {
       return;
     }
 
-    const { token, exp } = issueAdminToken();
+    const { token, exp } = await issueAdminToken();
     res.status(201).json({ token, exp });
   } catch (error) {
     console.error('Admin setup failed:', error);
@@ -950,7 +950,7 @@ app.post('/api/admin/login', async (req: Request, res: Response) => {
       return;
     }
 
-    const { token, exp } = issueAdminToken();
+    const { token, exp } = await issueAdminToken();
     res.json({ token, exp });
   } catch (error) {
     console.error('Admin login failed:', error);
@@ -958,10 +958,10 @@ app.post('/api/admin/login', async (req: Request, res: Response) => {
   }
 });
 
-app.post('/api/admin/logout', (req: Request, res: Response) => {
+app.post('/api/admin/logout', async (req: Request, res: Response) => {
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
-    revokeAdminToken(authHeader.slice('Bearer '.length).trim());
+    await revokeAdminToken(authHeader.slice('Bearer '.length).trim());
   }
   res.json({ ok: true });
 });
