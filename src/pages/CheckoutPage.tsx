@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   MessageCircle,
   CheckCircle2,
@@ -29,7 +29,11 @@ import {
 import type { OrderRecord } from '../lib/types';
 
 export function CheckoutPage() {
+  const [searchParams] = useSearchParams();
   const { cart, cartSubtotalNgn, clearCart, config, showToast } = useStore();
+
+  const initialMethod =
+    searchParams.get('method') === 'whatsapp' ? 'whatsapp_transfer' : 'paystack';
 
   const [customerName, setCustomerName] = useState('');
   const [customerEmail, setCustomerEmail] = useState('');
@@ -37,7 +41,9 @@ export function CheckoutPage() {
   const [deliveryMethod, setDeliveryMethod] = useState<DeliveryMethodId>('auchi_dispatch');
   const [deliveryAddress, setDeliveryAddress] = useState('');
   const [giftNote, setGiftNote] = useState('');
-  const [paymentChoice, setPaymentChoice] = useState<'paystack' | 'whatsapp_transfer'>('paystack');
+  const [paymentChoice, setPaymentChoice] = useState<'paystack' | 'whatsapp_transfer'>(
+    initialMethod,
+  );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [cancelNotice, setCancelNotice] = useState('');
@@ -524,6 +530,71 @@ export function CheckoutPage() {
               placeholder="Write a personal birthday, thank-you, or celebration card message..."
               className="w-full rounded-md border border-neutral-300 p-3 text-sm focus:border-[#F68B1E] focus:outline-none"
             />
+          </section>
+
+          <section className="rounded-lg bg-white p-6 shadow-sm space-y-3">
+            <h2 className="font-display text-base font-bold text-[#282828]">
+              4. Choose Payment Method
+            </h2>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label
+                className={`flex items-start gap-3 rounded-lg border p-4 cursor-pointer transition-colors ${
+                  paymentChoice === 'paystack'
+                    ? 'border-[#F68B1E] bg-orange-50/60'
+                    : 'border-neutral-200 hover:border-neutral-300'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="checkoutPaymentMethod"
+                  checked={paymentChoice === 'paystack'}
+                  onChange={() => {
+                    setPaymentChoice('paystack');
+                    setError('');
+                    setCancelNotice('');
+                  }}
+                  className="mt-1 accent-[#F68B1E]"
+                />
+                <div className="min-w-0">
+                  <p className="flex items-center gap-1.5 text-sm font-bold text-[#282828]">
+                    <CreditCard className="h-4 w-4 text-[#F68B1E] shrink-0" />
+                    <span>Pay Online (Paystack)</span>
+                  </p>
+                  <p className="mt-0.5 text-xs text-neutral-500">
+                    Debit card, bank transfer, or USSD with instant confirmation.
+                  </p>
+                </div>
+              </label>
+
+              <label
+                className={`flex items-start gap-3 rounded-lg border p-4 cursor-pointer transition-colors ${
+                  paymentChoice === 'whatsapp_transfer'
+                    ? 'border-[#F68B1E] bg-orange-50/60'
+                    : 'border-neutral-200 hover:border-neutral-300'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="checkoutPaymentMethod"
+                  checked={paymentChoice === 'whatsapp_transfer'}
+                  onChange={() => {
+                    setPaymentChoice('whatsapp_transfer');
+                    setError('');
+                    setCancelNotice('');
+                  }}
+                  className="mt-1 accent-[#F68B1E]"
+                />
+                <div className="min-w-0">
+                  <p className="flex items-center gap-1.5 text-sm font-bold text-[#282828]">
+                    <MessageCircle className="h-4 w-4 text-emerald-700 shrink-0" />
+                    <span>Order via WhatsApp</span>
+                  </p>
+                  <p className="mt-0.5 text-xs text-neutral-500">
+                    Send your pre-filled cart on WhatsApp &amp; pay by bank transfer.
+                  </p>
+                </div>
+              </label>
+            </div>
           </section>
         </div>
 

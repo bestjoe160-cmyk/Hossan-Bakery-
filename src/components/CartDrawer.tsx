@@ -133,15 +133,15 @@ export function CartDrawer() {
               </span>
             </div>
             <p className="text-xs text-neutral-500">
-              Delivery fee calculated at checkout (Auchi Pickup is Free).
+              Delivery fee calculated at checkout (Auchi Pickup is Free). Pay online with <strong>Paystack</strong> or order via WhatsApp.
             </p>
             <div className="flex flex-col gap-2">
               <Link
-                to="/checkout"
+                to="/checkout?method=paystack"
                 onClick={() => setIsCartOpen(false)}
                 className="flex h-11 items-center justify-center rounded-md bg-[#F68B1E] text-xs font-semibold tracking-wide text-white shadow-sm hover:bg-[#E0760C] transition-colors"
               >
-                PROCEED TO CHECKOUT ({formatNaira(cartSubtotalNgn)})
+                CHECKOUT • PAYSTACK / WHATSAPP ({formatNaira(cartSubtotalNgn)})
               </Link>
               <button
                 type="button"

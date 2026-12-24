@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ShoppingCart,
   Heart,
@@ -10,6 +10,7 @@ import {
   Plus,
   MessageCircle,
   ChevronRight,
+  CreditCard,
 } from 'lucide-react';
 import { ProductImage } from '../components/ProductImage';
 import { ProductCard } from '../components/ProductCard';
@@ -19,6 +20,7 @@ import type { Product } from '../lib/types';
 
 export function ProductDetailPage() {
   const { id } = useParams();
+  const navigate = useNavigate();
   const { addToCart, toggleWishlist, isWishlisted, config } = useStore();
 
   const [product, setProduct] = useState<Product | null>(null);
@@ -246,6 +248,20 @@ export function ProductDetailPage() {
                 <Heart className={`h-5 w-5 ${saved ? 'fill-[#F68B1E]' : ''}`} />
               </button>
             </div>
+
+            {product.inStock && (
+              <button
+                type="button"
+                onClick={() => {
+                  addToCart(product, quantity);
+                  navigate('/checkout?method=paystack');
+                }}
+                className="flex h-11 w-full items-center justify-center gap-2 rounded-md bg-[#282828] px-5 text-xs font-semibold tracking-wide text-white hover:bg-neutral-800 transition-colors cursor-pointer"
+              >
+                <CreditCard className="h-4 w-4 text-[#F68B1E]" />
+                <span>BUY NOW — PAY WITH PAYSTACK</span>
+              </button>
+            )}
 
             <a
               href={buildWhatsAppLink(
