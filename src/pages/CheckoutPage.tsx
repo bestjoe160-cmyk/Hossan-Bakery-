@@ -85,10 +85,13 @@ export function CheckoutPage() {
     reference: string;
     verified: boolean;
     pendingVerification: boolean;
+    paymentChannel?: string;
+    paidAt?: string;
   } | null>(null);
   const [waRedirectSeconds, setWaRedirectSeconds] = useState<number | null>(null);
   const [waRedirectDone, setWaRedirectDone] = useState(false);
   const [waAutoCancelled, setWaAutoCancelled] = useState(false);
+  const [copiedWaMsg, setCopiedWaMsg] = useState(false);
   const waAnchorRef = useRef<HTMLAnchorElement | null>(null);
   const waTriggeredForRef = useRef<string>('');
 
@@ -154,6 +157,8 @@ export function CheckoutPage() {
             reference: transferDetails.reference,
             verified: true,
             pendingVerification: false,
+            paymentChannel: data.paymentChannel || 'bank_transfer',
+            paidAt: data.paidAt || new Date().toISOString(),
           });
           setTransferDetails(null);
           clearCart();
@@ -202,6 +207,8 @@ export function CheckoutPage() {
             reference: returnReference,
             verified: Boolean(data.verified),
             pendingVerification: Boolean(data.pendingVerification),
+            paymentChannel: data.paymentChannel || '',
+            paidAt: data.paidAt || new Date().toISOString(),
           });
           clearCart();
           showToast(
@@ -268,56 +275,90 @@ export function CheckoutPage() {
     return true;
   };
 
+  const formatPaymentChannel = (raw?: string): string => {
+    const clean = String(raw || '').toLowerCase().trim();
+    if (clean === 'bank_transfer' || clean === 'dedicated_nuban') return 'Bank Transfer (Paystack)';
+    if (clean === 'card') return 'Debit / Credit Card (Paystack)';
+    if (clean === 'ussd') return 'USSD (Paystack)';
+    if (clean === 'bank') return 'Bank Account (Paystack)';
+    if (clean === 'qr') return 'QR Code (Paystack)';
+    return 'Paystack Online Payment (NGN)';
+  };
+
+  const formatPaymentTimestamp = (iso?: string | null): string => {
+    const date = iso ? new Date(iso) : new Date();
+    if (Number.isNaN(date.getTime())) return new Date().toLocaleString('en-NG');
+    return date.toLocaleString('en-NG', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    });
+  };
+
   const buildOrderWhatsAppMessage = (
     order: OrderRecord,
     paidInfo?: {
       reference: string;
       verified: boolean;
       pendingVerification: boolean;
+      paymentChannel?: string;
+      paidAt?: string;
     } | null,
   ): string => {
-    const itemLines = order.items.map(
-      (item) =>
-        `• ${item.name} × ${item.quantity} — ${formatNaira(item.priceNgn * item.quantity)}`,
-    );
     const deliveryLabel =
       DELIVERY_OPTIONS.find((d) => d.id === order.deliveryMethod)?.label ||
       order.deliveryMethod;
 
     if (paidInfo) {
+      const detailedItems = order.items.map(
+        (item, index) =>
+          `${index + 1}. ${item.name}\n   Qty: ${item.quantity} × ${formatNaira(item.priceNgn)} = ${formatNaira(item.priceNgn * item.quantity)}`,
+      );
+
       return [
         `Hello Hosanna Bakery & Gifted Collections!`,
         paidInfo.verified
-          ? `✅ I have completed my payment for the order below.`
-          : `I have submitted my Paystack payment for the order below.`,
+          ? `✅ *NEW PAID ORDER CONFIRMED*`
+          : `*NEW ORDER — PAYMENT SUBMITTED*`,
         ``,
-        `*PAYMENT DETAILS*`,
-        `*Order ID:* ${order.trackingId}`,
-        `*Payment Status:* ${paidInfo.verified ? 'Paid (Verified via Paystack)' : 'Pending Verification'}`,
-        `*Payment Method:* Paystack (NGN)`,
-        `*Transaction Reference:* ${paidInfo.reference}`,
-        `*Amount Paid:* ${formatNaira(order.totalNgn)}`,
+        `*--- PAYMENT DETAILS ---*`,
+        `Order ID: ${order.trackingId}`,
+        `Payment Status: ${paidInfo.verified ? 'Paid & Verified (Paystack)' : 'Pending Verification'}`,
+        `Payment Method: ${formatPaymentChannel(paidInfo.paymentChannel)}`,
+        `Transaction Ref: ${paidInfo.reference}`,
+        `Amount Paid: ${formatNaira(order.totalNgn)}`,
+        `Date & Time: ${formatPaymentTimestamp(paidInfo.paidAt || order.createdAt)}`,
         ``,
-        `*CUSTOMER & DELIVERY*`,
-        `*Customer:* ${order.customerName}`,
-        `*Phone:* ${order.customerPhone}`,
-        order.customerEmail ? `*Email:* ${order.customerEmail}` : null,
-        `*Delivery Method:* ${deliveryLabel}`,
-        `*Delivery Address:* ${order.deliveryAddress || STORE_ADDRESS}`,
-        order.giftNote ? `*Gift Note:* ${order.giftNote}` : null,
+        `*--- CUSTOMER DETAILS ---*`,
+        `Full Name: ${order.customerName}`,
+        `Phone / WhatsApp: ${order.customerPhone}`,
+        order.customerEmail ? `Email: ${order.customerEmail}` : null,
         ``,
-        `*PRODUCTS PURCHASED*`,
-        ...itemLines,
+        `*--- DELIVERY DETAILS ---*`,
+        `Delivery Method: ${deliveryLabel}`,
+        `Delivery Address / Landmark: ${order.deliveryAddress || STORE_ADDRESS}`,
+        order.giftNote ? `Gift Card Note: ${order.giftNote}` : null,
+        ``,
+        `*--- PRODUCTS PURCHASED (${order.items.reduce((sum, i) => sum + i.quantity, 0)} item${order.items.reduce((sum, i) => sum + i.quantity, 0) === 1 ? '' : 's'}) ---*`,
+        ...detailedItems,
         ``,
         `Subtotal: ${formatNaira(order.subtotalNgn)}`,
         `Delivery Fee: ${order.deliveryFeeNgn === 0 ? 'Free' : formatNaira(order.deliveryFeeNgn)}`,
-        `*Total Paid: ${formatNaira(order.totalNgn)}*`,
+        `*TOTAL PAID: ${formatNaira(order.totalNgn)}*`,
         ``,
         `Please confirm receipt and begin preparing my order. Thank you!`,
       ]
         .filter((line) => line !== null)
         .join('\n');
     }
+
+    const itemLines = order.items.map(
+      (item, index) =>
+        `${index + 1}. ${item.name} × ${item.quantity} — ${formatNaira(item.priceNgn * item.quantity)}`,
+    );
 
     return [
       `Hello Hosanna Bakery & Gifted Collections!`,
@@ -326,6 +367,7 @@ export function CheckoutPage() {
       `*Order ID:* ${order.trackingId}`,
       `*Customer:* ${order.customerName}`,
       `*Phone:* ${order.customerPhone}`,
+      order.customerEmail ? `*Email:* ${order.customerEmail}` : null,
       `*Delivery Method:* ${deliveryLabel}`,
       `*Delivery Address:* ${order.deliveryAddress || STORE_ADDRESS}`,
       order.giftNote ? `*Gift Note:* ${order.giftNote}` : null,
@@ -343,20 +385,24 @@ export function CheckoutPage() {
       .join('\n');
   };
 
-  // Start a short 4-second countdown to hand the user off to WhatsApp after Paystack payment
+  // Redirect to WhatsApp automatically after a short 3-second confirmation countdown
   useEffect(() => {
     if (!receipt || !paystackResult) {
       setWaRedirectSeconds(null);
       setWaRedirectDone(false);
       setWaAutoCancelled(false);
+      setCopiedWaMsg(false);
       return;
     }
 
     const txKey = `${receipt.trackingId}:${paystackResult.reference}`;
     if (waTriggeredForRef.current === txKey || waAutoCancelled) return;
 
-    setWaRedirectSeconds(4);
-    let remaining = 4;
+    const targetMessage = buildOrderWhatsAppMessage(receipt, paystackResult);
+    const targetUrl = buildWhatsAppLink(config.whatsappNumber, targetMessage);
+
+    setWaRedirectSeconds(3);
+    let remaining = 3;
 
     const timer = window.setInterval(() => {
       remaining -= 1;
@@ -370,10 +416,6 @@ export function CheckoutPage() {
       setWaRedirectDone(true);
       waTriggeredForRef.current = txKey;
 
-      const anchor = waAnchorRef.current;
-      if (!anchor) return;
-
-      // Open WhatsApp automatically while keeping the receipt available if popups are blocked
       const inIframe = (() => {
         try {
           return window.self !== window.top;
@@ -382,15 +424,21 @@ export function CheckoutPage() {
         }
       })();
 
-      if (inIframe) {
-        anchor.click();
-      } else {
-        window.location.assign(anchor.href);
+      if (!inIframe) {
+        // Direct navigation to api.whatsapp.com works reliably on standalone browsers (Vercel/mobile/desktop)
+        window.location.href = targetUrl;
+      } else if (waAnchorRef.current) {
+        try {
+          waAnchorRef.current.click();
+        } catch {
+          // Leave prominent button visible if sandbox blocks auto-opening
+        }
       }
     }, 1000);
 
     return () => window.clearInterval(timer);
-  }, [receipt, paystackResult, waAutoCancelled]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [receipt?.trackingId, paystackResult?.reference, waAutoCancelled, config.whatsappNumber]);
 
   const handleWhatsAppOrder = async () => {
     if (!validateForm(false)) return;
@@ -448,6 +496,8 @@ export function CheckoutPage() {
           reference,
           verified: Boolean(verifyData.verified),
           pendingVerification: Boolean(verifyData.pendingVerification),
+          paymentChannel: verifyData.paymentChannel || '',
+          paidAt: verifyData.paidAt || new Date().toISOString(),
         });
       } else {
         setReceipt({ ...order, paymentReference: reference, paymentStatus: 'Pending Verification' });
@@ -455,6 +505,7 @@ export function CheckoutPage() {
           reference,
           verified: false,
           pendingVerification: true,
+          paidAt: new Date().toISOString(),
         });
       }
       clearCart();
@@ -465,6 +516,7 @@ export function CheckoutPage() {
         reference,
         verified: false,
         pendingVerification: true,
+        paidAt: new Date().toISOString(),
       });
       clearCart();
       showToast(`Payment received! Reference: ${reference}`);
@@ -822,6 +874,8 @@ export function CheckoutPage() {
           reference: transferDetails.reference,
           verified: true,
           pendingVerification: false,
+          paymentChannel: data.paymentChannel || 'bank_transfer',
+          paidAt: data.paidAt || new Date().toISOString(),
         });
         setTransferDetails(null);
         clearCart();
@@ -940,6 +994,67 @@ export function CheckoutPage() {
             </span>
             <ArrowRight className="h-4 w-4 shrink-0" />
           </a>
+
+          {paystackResult && (
+            <div className="rounded-lg border border-neutral-200 bg-white p-4 space-y-2.5 shadow-sm">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-[#282828]">
+                  WhatsApp Message Ready to Send
+                </p>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    let ok = false;
+                    try {
+                      if (navigator.clipboard && window.isSecureContext) {
+                        await navigator.clipboard.writeText(waMessage);
+                        ok = true;
+                      }
+                    } catch {
+                      ok = false;
+                    }
+                    if (!ok) {
+                      try {
+                        const ta = document.createElement('textarea');
+                        ta.value = waMessage;
+                        ta.setAttribute('readonly', '');
+                        ta.style.position = 'fixed';
+                        ta.style.opacity = '0';
+                        document.body.appendChild(ta);
+                        ta.select();
+                        ta.setSelectionRange(0, waMessage.length);
+                        ok = document.execCommand('copy');
+                        document.body.removeChild(ta);
+                      } catch {
+                        ok = false;
+                      }
+                    }
+                    if (ok) {
+                      setCopiedWaMsg(true);
+                      showToast('WhatsApp message copied!');
+                      window.setTimeout(() => setCopiedWaMsg(false), 2500);
+                    }
+                  }}
+                  className="inline-flex h-8 items-center gap-1.5 rounded border border-neutral-300 bg-neutral-50 px-2.5 text-[11px] font-semibold text-[#282828] hover:bg-neutral-100 cursor-pointer"
+                >
+                  {copiedWaMsg ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-700" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5 text-neutral-600" />
+                      <span>Copy Message</span>
+                    </>
+                  )}
+                </button>
+              </div>
+              <pre className="whitespace-pre-wrap break-words rounded-md bg-neutral-50 border border-neutral-200 p-3 text-[11px] leading-relaxed text-neutral-700 font-sans max-h-56 overflow-y-auto select-all">
+                {waMessage}
+              </pre>
+            </div>
+          )}
         </div>
 
         <PrintableReceipt order={receipt} showActions />

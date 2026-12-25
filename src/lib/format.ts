@@ -19,8 +19,14 @@ export function sanitizeImageUrl(url: string | null | undefined): string {
 }
 
 export function buildWhatsAppLink(phone: string, message: string): string {
-  const digits = phone.replace(/\D/g, '') || '2347047125868';
-  return `https://wa.me/${digits}?text=${encodeURIComponent(message)}`;
+  let digits = (phone || '').replace(/\D/g, '');
+  if (digits.startsWith('0') && digits.length === 11) {
+    digits = `234${digits.slice(1)}`;
+  }
+  if (!digits) {
+    digits = '2347047125868';
+  }
+  return `https://api.whatsapp.com/send?phone=${digits}&text=${encodeURIComponent(message)}`;
 }
 
 export function normalizePhone(phone: string): string {

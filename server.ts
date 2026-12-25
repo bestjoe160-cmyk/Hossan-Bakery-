@@ -1114,6 +1114,8 @@ app.post('/api/orders/verify-paystack', async (req: Request, res: Response) => {
     let nextPaymentStatus = 'Pending Verification';
     let nextTrackingStatus = orderRecord.trackingStatus;
     let verified = false;
+    let paymentChannel = '';
+    let paidAt = '';
 
     if (secretKey) {
       const verifyResp = await fetch(
@@ -1133,6 +1135,8 @@ app.post('/api/orders/verify-paystack', async (req: Request, res: Response) => {
           amount?: number;
           currency?: string;
           reference?: string;
+          channel?: string;
+          paid_at?: string;
         };
       } | null;
 
@@ -1147,6 +1151,8 @@ app.post('/api/orders/verify-paystack', async (req: Request, res: Response) => {
         verified = true;
         nextPaymentStatus = 'Paid';
         nextTrackingStatus = 'Confirmed';
+        paymentChannel = String(verifyJson.data?.channel || '').trim();
+        paidAt = String(verifyJson.data?.paid_at || '').trim();
       } else if (
         verifyResp.ok &&
         verifyJson?.status &&
@@ -1189,6 +1195,8 @@ app.post('/api/orders/verify-paystack', async (req: Request, res: Response) => {
       res.json({
         verified,
         pendingVerification: !verified,
+        paymentChannel,
+        paidAt,
         order: serializeSupabaseOrder(updated as SupabaseOrderRow),
       });
       return;
@@ -1207,6 +1215,8 @@ app.post('/api/orders/verify-paystack', async (req: Request, res: Response) => {
     res.json({
       verified,
       pendingVerification: !verified,
+      paymentChannel,
+      paidAt,
       order: serializeOrder(updated!),
     });
   } catch (error) {
