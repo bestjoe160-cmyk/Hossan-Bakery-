@@ -179,9 +179,17 @@ export function Footer() {
         </div>
 
         <div className="mt-10 flex flex-col items-center justify-between gap-3 border-t border-white/10 pt-6 text-xs text-neutral-400 sm:flex-row">
-          <p>
-            &copy; {new Date().getFullYear()} Hosanna Bakery &amp; Gifted Collections. All rights reserved.
-          </p>
+          <div className="flex flex-col items-center gap-1 sm:flex-row sm:gap-2.5">
+            <p>
+              &copy; {new Date().getFullYear()} Hosanna Bakery &amp; Gifted Collections. All rights reserved.
+            </p>
+            <span aria-hidden="true" className="hidden text-neutral-600 sm:inline">
+              &middot;
+            </span>
+            <p className="text-amber-200/80 font-medium">
+              Preview Prototype — For Management Review
+            </p>
+          </div>
           <Link
             to="/admin"
             className="text-neutral-500 hover:text-neutral-200 transition-colors"

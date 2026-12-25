@@ -81,6 +81,11 @@ export function Header() {
 
   return (
     <header className="w-full bg-white shadow-sm relative md:sticky md:top-0 z-40">
+      {/* Management Review Prototype Notice */}
+      <div className="no-print border-b border-[#F68B1E]/30 bg-[#1F1F1F] px-3 py-1 text-center text-[11px] font-medium tracking-wide text-amber-100">
+        Preview Prototype — For Management Review
+      </div>
+
       {/* Top Scrolling Marquee Announcement Banner */}
       {showBanner && (
         <div className="bg-[#F68B1E] text-white overflow-hidden">
