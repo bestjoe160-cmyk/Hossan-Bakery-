@@ -221,6 +221,28 @@ export function CheckoutPage() {
     try {
       const paystackPop = await ensurePaystackScriptLoaded();
 
+      // Always pull the latest public key from the server so stale cached config never forces test mode
+      let liveKey = publicKey;
+      try {
+        const cfgRes = await fetch('/api/config', { cache: 'no-store' });
+        if (cfgRes.ok) {
+          const cfgData = (await cfgRes.json().catch(() => null)) as {
+            paystackPublicKey?: string;
+          } | null;
+          if (cfgData?.paystackPublicKey?.trim()) {
+            liveKey = cfgData.paystackPublicKey.trim();
+          }
+        }
+      } catch {
+        // Fallback to already-loaded publicKey
+      }
+
+      if (isPlaceholderPaystackKey(liveKey)) {
+        throw new Error(
+          'Live Paystack public key is not active yet. Please refresh or use Order via WhatsApp.',
+        );
+      }
+
       const res = await fetch('/api/orders', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -248,7 +270,7 @@ export function CheckoutPage() {
       const amountInKobo = nairaToKobo(order.totalNgn);
 
       const handler = paystackPop.setup({
-        key: publicKey,
+        key: liveKey,
         email: customerEmail.trim(),
         amount: amountInKobo,
         currency: 'NGN',

@@ -237,6 +237,7 @@ app.get('/api/keep-alive', async (_req: Request, res: Response) => {
 });
 
 app.get('/api/config', async (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
   const sbAdmin = await resolveSupabaseAdminClient();
   const supabaseMode = sbAdmin
     ? 'service_role'
