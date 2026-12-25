@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   MessageCircle,
@@ -86,6 +86,11 @@ export function CheckoutPage() {
     verified: boolean;
     pendingVerification: boolean;
   } | null>(null);
+  const [waRedirectSeconds, setWaRedirectSeconds] = useState<number | null>(null);
+  const [waRedirectDone, setWaRedirectDone] = useState(false);
+  const [waAutoCancelled, setWaAutoCancelled] = useState(false);
+  const waAnchorRef = useRef<HTMLAnchorElement | null>(null);
+  const waTriggeredForRef = useRef<string>('');
 
   const publicKey = (config.paystackPublicKey || PAYSTACK_PUBLIC_KEY).trim();
   const usingPlaceholderKey = isPlaceholderPaystackKey(publicKey);
@@ -263,7 +268,14 @@ export function CheckoutPage() {
     return true;
   };
 
-  const buildOrderWhatsAppMessage = (order: OrderRecord): string => {
+  const buildOrderWhatsAppMessage = (
+    order: OrderRecord,
+    paidInfo?: {
+      reference: string;
+      verified: boolean;
+      pendingVerification: boolean;
+    } | null,
+  ): string => {
     const itemLines = order.items.map(
       (item) =>
         `• ${item.name} × ${item.quantity} — ${formatNaira(item.priceNgn * item.quantity)}`,
@@ -271,6 +283,41 @@ export function CheckoutPage() {
     const deliveryLabel =
       DELIVERY_OPTIONS.find((d) => d.id === order.deliveryMethod)?.label ||
       order.deliveryMethod;
+
+    if (paidInfo) {
+      return [
+        `Hello Hosanna Bakery & Gifted Collections!`,
+        paidInfo.verified
+          ? `✅ I have completed my payment for the order below.`
+          : `I have submitted my Paystack payment for the order below.`,
+        ``,
+        `*PAYMENT DETAILS*`,
+        `*Order ID:* ${order.trackingId}`,
+        `*Payment Status:* ${paidInfo.verified ? 'Paid (Verified via Paystack)' : 'Pending Verification'}`,
+        `*Payment Method:* Paystack (NGN)`,
+        `*Transaction Reference:* ${paidInfo.reference}`,
+        `*Amount Paid:* ${formatNaira(order.totalNgn)}`,
+        ``,
+        `*CUSTOMER & DELIVERY*`,
+        `*Customer:* ${order.customerName}`,
+        `*Phone:* ${order.customerPhone}`,
+        order.customerEmail ? `*Email:* ${order.customerEmail}` : null,
+        `*Delivery Method:* ${deliveryLabel}`,
+        `*Delivery Address:* ${order.deliveryAddress || STORE_ADDRESS}`,
+        order.giftNote ? `*Gift Note:* ${order.giftNote}` : null,
+        ``,
+        `*PRODUCTS PURCHASED*`,
+        ...itemLines,
+        ``,
+        `Subtotal: ${formatNaira(order.subtotalNgn)}`,
+        `Delivery Fee: ${order.deliveryFeeNgn === 0 ? 'Free' : formatNaira(order.deliveryFeeNgn)}`,
+        `*Total Paid: ${formatNaira(order.totalNgn)}*`,
+        ``,
+        `Please confirm receipt and begin preparing my order. Thank you!`,
+      ]
+        .filter((line) => line !== null)
+        .join('\n');
+    }
 
     return [
       `Hello Hosanna Bakery & Gifted Collections!`,
@@ -295,6 +342,55 @@ export function CheckoutPage() {
       .filter((line) => line !== null)
       .join('\n');
   };
+
+  // Start a short 4-second countdown to hand the user off to WhatsApp after Paystack payment
+  useEffect(() => {
+    if (!receipt || !paystackResult) {
+      setWaRedirectSeconds(null);
+      setWaRedirectDone(false);
+      setWaAutoCancelled(false);
+      return;
+    }
+
+    const txKey = `${receipt.trackingId}:${paystackResult.reference}`;
+    if (waTriggeredForRef.current === txKey || waAutoCancelled) return;
+
+    setWaRedirectSeconds(4);
+    let remaining = 4;
+
+    const timer = window.setInterval(() => {
+      remaining -= 1;
+      if (remaining > 0) {
+        setWaRedirectSeconds(remaining);
+        return;
+      }
+
+      window.clearInterval(timer);
+      setWaRedirectSeconds(0);
+      setWaRedirectDone(true);
+      waTriggeredForRef.current = txKey;
+
+      const anchor = waAnchorRef.current;
+      if (!anchor) return;
+
+      // Open WhatsApp automatically while keeping the receipt available if popups are blocked
+      const inIframe = (() => {
+        try {
+          return window.self !== window.top;
+        } catch {
+          return true;
+        }
+      })();
+
+      if (inIframe) {
+        anchor.click();
+      } else {
+        window.location.assign(anchor.href);
+      }
+    }, 1000);
+
+    return () => window.clearInterval(timer);
+  }, [receipt, paystackResult, waAutoCancelled]);
 
   const handleWhatsAppOrder = async () => {
     if (!validateForm(false)) return;
@@ -763,7 +859,7 @@ export function CheckoutPage() {
   };
 
   if (receipt) {
-    const waMessage = buildOrderWhatsAppMessage(receipt);
+    const waMessage = buildOrderWhatsAppMessage(receipt, paystackResult);
     const waLink = buildWhatsAppLink(config.whatsappNumber, waMessage);
 
     return (
@@ -772,7 +868,7 @@ export function CheckoutPage() {
           {paystackResult ? (
             <div className="flex items-start gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-5 text-emerald-950">
               <CheckCircle2 className="h-6 w-6 text-emerald-600 shrink-0 mt-0.5" />
-              <div className="text-sm space-y-1">
+              <div className="text-sm space-y-1.5 flex-1">
                 <p className="font-display text-base font-bold">
                   {paystackResult.verified
                     ? 'Payment Confirmed!'
@@ -783,9 +879,31 @@ export function CheckoutPage() {
                   <strong className="tabular-nums">{formatNaira(receipt.totalNgn)}</strong> has been
                   received for Order <strong className="tabular-nums">{receipt.trackingId}</strong>.
                 </p>
-                <p className="text-xs font-mono text-emerald-900 pt-1">
+                <p className="text-xs font-mono text-emerald-900 pt-0.5">
                   Transaction Reference: <strong>{paystackResult.reference}</strong>
                 </p>
+                {!waAutoCancelled && waRedirectSeconds !== null && waRedirectSeconds > 0 && (
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-300 bg-white/80 px-3 py-2 text-xs text-emerald-950">
+                    <span>
+                      Redirecting to WhatsApp in <strong>{waRedirectSeconds}s</strong> with your payment details &amp; items...
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWaAutoCancelled(true);
+                        setWaRedirectSeconds(null);
+                      }}
+                      className="font-semibold underline text-emerald-800 hover:text-emerald-950 cursor-pointer"
+                    >
+                      Stay on receipt
+                    </button>
+                  </div>
+                )}
+                {!waAutoCancelled && waRedirectDone && (
+                  <p className="text-xs text-emerald-900 pt-0.5">
+                    If WhatsApp did not open automatically, tap the green button below to send your payment receipt and product list.
+                  </p>
+                )}
                 {paystackResult.pendingVerification && (
                   <p className="text-xs text-emerald-800/90 pt-0.5">
                     Our team will confirm settlement automatically once verification keys are active, or you can share this reference on WhatsApp for quick dispatch.
@@ -808,6 +926,7 @@ export function CheckoutPage() {
           )}
 
           <a
+            ref={waAnchorRef}
             href={waLink}
             target="_blank"
             rel="noopener noreferrer"
@@ -815,7 +934,9 @@ export function CheckoutPage() {
           >
             <MessageCircle className="h-5 w-5 shrink-0" />
             <span>
-              {paystackResult ? 'SHARE RECEIPT ON WHATSAPP' : 'SEND ORDER ON WHATSAPP'}
+              {paystackResult
+                ? 'OPEN WHATSAPP — SEND PAYMENT & ITEMS'
+                : 'SEND ORDER ON WHATSAPP'}
             </span>
             <ArrowRight className="h-4 w-4 shrink-0" />
           </a>
