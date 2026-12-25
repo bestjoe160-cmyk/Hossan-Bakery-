@@ -52,6 +52,8 @@ export interface OrderRecord {
   paymentStatus: string;
   paymentReference: string;
   trackingStatus: string;
+  archived?: boolean;
+  archivedAt?: string | null;
   createdAt?: string | null;
 }
 
@@ -87,6 +89,7 @@ export interface AdminOverview {
   totalRevenueNgn: number;
   paidOrdersCount: number;
   totalOrders: number;
+  archivedOrdersCount?: number;
   pendingDeliveries: number;
   cakeInquiriesCount: number;
   newCakeInquiriesCount: number;

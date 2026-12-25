@@ -57,6 +57,8 @@ CREATE TABLE IF NOT EXISTS public.orders (
   payment_status TEXT NOT NULL DEFAULT 'Pending WhatsApp Confirmation',
   payment_reference TEXT NOT NULL DEFAULT '',
   tracking_status TEXT NOT NULL DEFAULT 'Pending' CHECK (tracking_status IN ('Pending', 'Confirmed', 'Out for Delivery', 'Delivered')),
+  archived BOOLEAN NOT NULL DEFAULT FALSE,
+  archived_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -120,6 +122,7 @@ CREATE TABLE IF NOT EXISTS public.users (
 CREATE INDEX IF NOT EXISTS idx_products_category ON public.products (category);
 CREATE INDEX IF NOT EXISTS idx_orders_tracking_id ON public.orders (tracking_id);
 CREATE INDEX IF NOT EXISTS idx_orders_created_at ON public.orders (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_orders_archived ON public.orders (archived);
 CREATE INDEX IF NOT EXISTS idx_cake_inquiries_created_at ON public.cake_inquiries (created_at DESC);
 
 -- -------------------------------------------------------------------------

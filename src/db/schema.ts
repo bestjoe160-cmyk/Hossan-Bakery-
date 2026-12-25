@@ -63,6 +63,8 @@ export const orders = pgTable('orders', {
     .default('Pending WhatsApp Confirmation'),
   paymentReference: text('payment_reference').notNull().default(''),
   trackingStatus: text('tracking_status').notNull().default('Pending'),
+  archived: boolean('archived').notNull().default(false),
+  archivedAt: timestamp('archived_at'),
   createdAt: timestamp('created_at').defaultNow(),
 });
 

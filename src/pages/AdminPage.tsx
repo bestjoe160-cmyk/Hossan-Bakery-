@@ -15,6 +15,8 @@ import {
   Eye,
   EyeOff,
   Printer,
+  Archive,
+  RotateCcw,
 } from 'lucide-react';
 import { ProductImage } from '../components/ProductImage';
 import { PrintableReceipt } from '../components/PrintableReceipt';
@@ -94,10 +96,14 @@ export function AdminPage() {
   const [formError, setFormError] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [receiptOrder, setReceiptOrder] = useState<OrderRecord | null>(null);
+  const [orderView, setOrderView] = useState<'active' | 'archived'>('active');
+  const [archiveTarget, setArchiveTarget] = useState<OrderRecord | null>(null);
+  const [archivingId, setArchivingId] = useState<number | null>(null);
 
   const handleUnauthorized = useCallback(() => {
     setSessionToken(null);
     setShowProductForm(false);
+    setArchiveTarget(null);
     setAuthError('Your session expired. Please enter the admin password again.');
   }, []);
 
@@ -268,8 +274,9 @@ export function AdminPage() {
 
   const handleUpdateOrder = async (
     orderId: number,
-    patch: { trackingStatus?: string; paymentStatus?: string },
-  ) => {
+    patch: { trackingStatus?: string; paymentStatus?: string; archived?: boolean },
+    successMessage?: string,
+  ): Promise<boolean> => {
     try {
       const res = await adminFetch(`/api/admin/orders/${orderId}`, {
         method: 'PATCH',
@@ -277,16 +284,54 @@ export function AdminPage() {
       });
       if (res.status === 401) {
         handleUnauthorized();
-        return;
+        return false;
       }
-      if (!res.ok) throw new Error('Update failed');
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(errBody?.error || 'Unable to update order status.');
+      }
       const updated: OrderRecord = (await res.json()).order;
       setOrders((prev) => prev.map((o) => (o.id === orderId ? updated : o)));
       const ovRes = await adminFetch('/api/admin/overview');
       if (ovRes.ok) setOverview((await ovRes.json()).overview);
-      showToast(`Order ${updated.trackingId} updated.`);
-    } catch {
-      showToast('Unable to update order status.', 'error');
+      showToast(successMessage || `Order ${updated.trackingId} updated.`);
+      return true;
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message ? err.message : 'Unable to update order status.';
+      showToast(message, 'error');
+      return false;
+    }
+  };
+
+  const handleConfirmArchive = async () => {
+    if (!archiveTarget) return;
+    const target = archiveTarget;
+    setArchivingId(target.id);
+    try {
+      const ok = await handleUpdateOrder(
+        target.id,
+        { archived: true },
+        `Order ${target.trackingId} moved to Archived.`,
+      );
+      if (ok) {
+        setArchiveTarget(null);
+      }
+    } finally {
+      setArchivingId(null);
+    }
+  };
+
+  const handleRestoreOrder = async (order: OrderRecord) => {
+    setArchivingId(order.id);
+    try {
+      await handleUpdateOrder(
+        order.id,
+        { archived: false },
+        `Order ${order.trackingId} restored to Active Orders.`,
+      );
+    } finally {
+      setArchivingId(null);
     }
   };
 
@@ -640,6 +685,10 @@ export function AdminPage() {
     );
   }
 
+  const activeOrders = orders.filter((o) => !o.archived);
+  const archivedOrders = orders.filter((o) => Boolean(o.archived));
+  const visibleOrders = orderView === 'active' ? activeOrders : archivedOrders;
+
   const tabs: Array<{ id: AdminTab; label: string; icon: typeof Package }> = [
     { id: 'orders', label: 'Orders & Tracking', icon: Package },
     { id: 'cakes', label: 'Custom Cake Requests', icon: CakeSlice },
@@ -701,15 +750,60 @@ export function AdminPage() {
       {/* TAB 1: ORDERS & TRACKING */}
       {activeTab === 'orders' && (
         <section className="rounded-lg bg-white shadow-sm overflow-hidden">
-          <div className="flex items-center justify-between border-b border-neutral-100 px-5 py-4">
-            <h2 className="font-display text-base font-bold text-[#282828]">
-              Orders &amp; Tracking ({orders.length})
-            </h2>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-100 px-5 py-4">
+            <div>
+              <h2 className="font-display text-base font-bold text-[#282828]">
+                {orderView === 'active'
+                  ? `Active Orders (${activeOrders.length})`
+                  : `Archived Orders (${archivedOrders.length})`}
+              </h2>
+              {orderView === 'archived' && (
+                <p className="mt-0.5 text-xs text-neutral-500">
+                  Soft-deleted orders are preserved in the database and excluded from sales totals.
+                </p>
+              )}
+            </div>
+
+            <div
+              role="tablist"
+              aria-label="Filter active or archived orders"
+              className="inline-flex rounded-md border border-neutral-200 bg-neutral-50 p-0.5"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={orderView === 'active'}
+                onClick={() => setOrderView('active')}
+                className={`rounded px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  orderView === 'active'
+                    ? 'bg-white text-[#282828] shadow-sm'
+                    : 'text-neutral-600 hover:text-[#282828]'
+                }`}
+              >
+                Active ({activeOrders.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={orderView === 'archived'}
+                onClick={() => setOrderView('archived')}
+                className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  orderView === 'archived'
+                    ? 'bg-white text-[#282828] shadow-sm'
+                    : 'text-neutral-600 hover:text-[#282828]'
+                }`}
+              >
+                <Archive className="h-3.5 w-3.5" />
+                <span>Archived ({archivedOrders.length})</span>
+              </button>
+            </div>
           </div>
 
-          {orders.length === 0 ? (
+          {visibleOrders.length === 0 ? (
             <div className="px-5 py-12 text-center text-sm text-neutral-500">
-              No customer orders placed yet.
+              {orderView === 'active'
+                ? 'No active customer orders right now.'
+                : 'No archived orders yet.'}
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -726,11 +820,21 @@ export function AdminPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-100">
-                  {orders.map((ord) => (
-                    <tr key={ord.id} className="align-top hover:bg-neutral-50/70">
+                  {visibleOrders.map((ord) => (
+                    <tr
+                      key={ord.id}
+                      className={`align-top ${
+                        ord.archived ? 'bg-neutral-50/40 hover:bg-neutral-50' : 'hover:bg-neutral-50/70'
+                      }`}
+                    >
                       <td className="px-4 py-3.5 whitespace-nowrap">
                         <p className="font-bold text-[#282828] tabular-nums">{ord.trackingId}</p>
                         <p className="text-[11px] text-neutral-500">{formatShortDate(ord.createdAt)}</p>
+                        {ord.archived && (
+                          <p className="mt-0.5 text-[11px] font-medium text-neutral-500">
+                            Archived{ord.archivedAt ? ` ${formatShortDate(ord.archivedAt)}` : ''}
+                          </p>
+                        )}
                       </td>
                       <td className="px-4 py-3.5">
                         <p className="font-medium text-[#282828]">{ord.customerName}</p>
@@ -806,6 +910,29 @@ export function AdminPage() {
                             <MessageCircle className="h-3.5 w-3.5" />
                             <span>WhatsApp</span>
                           </a>
+                          {ord.archived ? (
+                            <button
+                              type="button"
+                              disabled={archivingId === ord.id}
+                              onClick={() => void handleRestoreOrder(ord)}
+                              aria-label={`Restore order ${ord.trackingId}`}
+                              className="inline-flex h-8 items-center gap-1 rounded-md border border-neutral-300 bg-white px-2.5 text-[11px] font-semibold text-[#282828] hover:bg-neutral-100 disabled:opacity-50 cursor-pointer"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              <span>{archivingId === ord.id ? 'Restoring...' : 'Restore'}</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={archivingId === ord.id}
+                              onClick={() => setArchiveTarget(ord)}
+                              aria-label={`Archive order ${ord.trackingId}`}
+                              className="inline-flex h-8 items-center gap-1 rounded-md border border-neutral-300 bg-white px-2.5 text-[11px] font-semibold text-neutral-700 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800 disabled:opacity-50 cursor-pointer"
+                            >
+                              <Archive className="h-3.5 w-3.5" />
+                              <span>Archive</span>
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1261,12 +1388,15 @@ export function AdminPage() {
           </div>
 
           <div className="rounded-lg bg-white p-6 shadow-sm">
-            <p className="text-xs font-medium text-neutral-500">Total Orders</p>
+            <p className="text-xs font-medium text-neutral-500">Total Active Orders</p>
             <p className="mt-2 font-display text-3xl font-bold text-[#282828] tabular-nums">
               {overview?.totalOrders ?? 0}
             </p>
             <p className="mt-1 text-xs text-neutral-500 tabular-nums">
               {overview?.pendingDeliveries ?? 0} awaiting delivery completion
+              {(overview?.archivedOrdersCount ?? archivedOrders.length) > 0
+                ? ` · ${overview?.archivedOrdersCount ?? archivedOrders.length} archived`
+                : ''}
             </p>
           </div>
 
@@ -1316,6 +1446,82 @@ export function AdminPage() {
               </button>
             </div>
             <PrintableReceipt order={receiptOrder} showActions />
+          </div>
+        </div>
+      )}
+      {/* Archive Order Confirmation Modal */}
+      {archiveTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="archive-order-modal-title"
+        >
+          <button
+            type="button"
+            aria-label="Cancel archiving order"
+            disabled={archivingId === archiveTarget.id}
+            onClick={() => setArchiveTarget(null)}
+            className="absolute inset-0 bg-black/50 backdrop-blur-[1px] cursor-pointer disabled:cursor-default"
+          />
+          <div className="relative z-10 w-full max-w-md rounded-lg bg-white p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-amber-50 text-amber-700">
+                  <Archive className="h-4.5 w-4.5" />
+                </div>
+                <h3
+                  id="archive-order-modal-title"
+                  className="font-display text-base font-bold text-[#282828]"
+                >
+                  Archive Order {archiveTarget.trackingId}?
+                </h3>
+              </div>
+              <button
+                type="button"
+                aria-label="Close archive confirmation"
+                disabled={archivingId === archiveTarget.id}
+                onClick={() => setArchiveTarget(null)}
+                className="rounded-md p-1 text-neutral-500 hover:bg-neutral-100 hover:text-[#282828] cursor-pointer disabled:opacity-50"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-2 text-sm text-neutral-600">
+              <p>
+                This will hide the order for{' '}
+                <span className="font-semibold text-[#282828]">{archiveTarget.customerName}</span> (
+                <span className="font-semibold text-[#282828] tabular-nums">
+                  {formatNaira(archiveTarget.totalNgn)}
+                </span>
+                ) from Active Orders and exclude it from sales totals.
+              </p>
+              <p className="text-xs text-neutral-500">
+                The order will not be permanently deleted from the database. You can view or restore
+                it anytime from the Archived tab.
+              </p>
+            </div>
+
+            <div className="mt-6 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={archivingId === archiveTarget.id}
+                onClick={() => setArchiveTarget(null)}
+                className="h-9 rounded-md border border-neutral-300 bg-white px-4 text-xs font-semibold text-[#282828] hover:bg-neutral-50 disabled:opacity-60 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={archivingId === archiveTarget.id}
+                onClick={() => void handleConfirmArchive()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-md bg-amber-600 px-4 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-60 cursor-pointer"
+              >
+                <Archive className="h-3.5 w-3.5" />
+                <span>{archivingId === archiveTarget.id ? 'Archiving...' : 'Archive Order'}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

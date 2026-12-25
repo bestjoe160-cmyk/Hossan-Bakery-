@@ -171,6 +171,8 @@ function serializeOrder(row: OrderRow) {
     paymentStatus: row.paymentStatus,
     paymentReference: row.paymentReference,
     trackingStatus: row.trackingStatus,
+    archived: Boolean(row.archived),
+    archivedAt: row.archivedAt ? row.archivedAt.toISOString() : null,
     createdAt: row.createdAt ? row.createdAt.toISOString() : null,
   };
 }
@@ -1546,8 +1548,31 @@ app.get('/api/admin/overview', requireAdmin, async (_req: AuthRequest, res: Resp
   try {
     const sbAdmin = await resolveSupabaseAdminClient();
     if (sbAdmin) {
-      const [ordRes, inqRes, prodRes] = await Promise.all([
-        sbAdmin.from('orders').select('payment_status,total_ngn,tracking_status'),
+      let ordRes: {
+        data: Array<{
+          payment_status: string;
+          total_ngn: number;
+          tracking_status: string;
+          archived?: boolean | null;
+        }> | null;
+        error: { code?: string; message?: string } | null;
+      } = await sbAdmin
+        .from('orders')
+        .select('payment_status,total_ngn,tracking_status,archived');
+
+      // Fallback cleanly if the live Supabase orders table has not yet added the archived column
+      if (
+        ordRes.error &&
+        (ordRes.error.code === '42703' ||
+          ordRes.error.code === 'PGRST204' ||
+          String(ordRes.error.message || '').includes('archived'))
+      ) {
+        ordRes = await sbAdmin
+          .from('orders')
+          .select('payment_status,total_ngn,tracking_status');
+      }
+
+      const [inqRes, prodRes] = await Promise.all([
         sbAdmin.from('cake_inquiries').select('status'),
         sbAdmin.from('products').select('in_stock'),
       ]);
@@ -1555,13 +1580,15 @@ app.get('/api/admin/overview', requireAdmin, async (_req: AuthRequest, res: Resp
       if (inqRes.error) throw inqRes.error;
       if (prodRes.error) throw prodRes.error;
 
-      const allOrders = ordRes.data || [];
+      const rawOrders = ordRes.data || [];
+      const activeOrders = rawOrders.filter((o) => !o.archived);
+      const archivedOrdersCount = rawOrders.length - activeOrders.length;
       const allInquiries = inqRes.data || [];
       const allProducts = prodRes.data || [];
 
-      const paidOrders = allOrders.filter((o) => o.payment_status === 'Paid');
+      const paidOrders = activeOrders.filter((o) => o.payment_status === 'Paid');
       const totalRevenueNgn = paidOrders.reduce((acc, o) => acc + (o.total_ngn || 0), 0);
-      const pendingDeliveries = allOrders.filter(
+      const pendingDeliveries = activeOrders.filter(
         (o) => o.tracking_status !== 'Delivered',
       ).length;
       const newCakeInquiriesCount = allInquiries.filter((i) => i.status === 'New').length;
@@ -1572,7 +1599,8 @@ app.get('/api/admin/overview', requireAdmin, async (_req: AuthRequest, res: Resp
         overview: {
           totalRevenueNgn,
           paidOrdersCount: paidOrders.length,
-          totalOrders: allOrders.length,
+          totalOrders: activeOrders.length,
+          archivedOrdersCount,
           pendingDeliveries,
           cakeInquiriesCount: allInquiries.length,
           newCakeInquiriesCount,
@@ -1590,9 +1618,11 @@ app.get('/api/admin/overview', requireAdmin, async (_req: AuthRequest, res: Resp
       db.select().from(products),
     ]);
 
-    const paidOrders = allOrders.filter((o) => o.paymentStatus === 'Paid');
+    const activeOrders = allOrders.filter((o) => !o.archived);
+    const archivedOrdersCount = allOrders.length - activeOrders.length;
+    const paidOrders = activeOrders.filter((o) => o.paymentStatus === 'Paid');
     const totalRevenueNgn = paidOrders.reduce((acc, o) => acc + o.totalNgn, 0);
-    const pendingDeliveries = allOrders.filter(
+    const pendingDeliveries = activeOrders.filter(
       (o) => o.trackingStatus !== 'Delivered',
     ).length;
     const newCakeInquiriesCount = allInquiries.filter((i) => i.status === 'New').length;
@@ -1603,7 +1633,8 @@ app.get('/api/admin/overview', requireAdmin, async (_req: AuthRequest, res: Resp
       overview: {
         totalRevenueNgn,
         paidOrdersCount: paidOrders.length,
-        totalOrders: allOrders.length,
+        totalOrders: activeOrders.length,
+        archivedOrdersCount,
         pendingDeliveries,
         cakeInquiriesCount: allInquiries.length,
         newCakeInquiriesCount,
@@ -1617,7 +1648,8 @@ app.get('/api/admin/overview', requireAdmin, async (_req: AuthRequest, res: Resp
   }
 });
 
-app.get('/api/admin/orders', requireAdmin, async (_req: AuthRequest, res: Response) => {
+app.get('/api/admin/orders', requireAdmin, async (req: AuthRequest, res: Response) => {
+  const archivedParam = String(req.query['archived'] || 'all').toLowerCase();
   try {
     const sbAdmin = await resolveSupabaseAdminClient();
     if (sbAdmin) {
@@ -1626,11 +1658,23 @@ app.get('/api/admin/orders', requireAdmin, async (_req: AuthRequest, res: Respon
         .select('*')
         .order('created_at', { ascending: false });
       if (error) throw error;
-      res.json({ orders: ((data || []) as SupabaseOrderRow[]).map(serializeSupabaseOrder) });
+      let serialized = ((data || []) as SupabaseOrderRow[]).map(serializeSupabaseOrder);
+      if (archivedParam === 'true') {
+        serialized = serialized.filter((o) => o.archived);
+      } else if (archivedParam === 'false') {
+        serialized = serialized.filter((o) => !o.archived);
+      }
+      res.json({ orders: serialized });
       return;
     }
     const rows = await db.select().from(orders).orderBy(desc(orders.createdAt));
-    res.json({ orders: rows.map(serializeOrder) });
+    let serialized = rows.map(serializeOrder);
+    if (archivedParam === 'true') {
+      serialized = serialized.filter((o) => o.archived);
+    } else if (archivedParam === 'false') {
+      serialized = serialized.filter((o) => !o.archived);
+    }
+    res.json({ orders: serialized });
   } catch (error) {
     console.error('Admin orders fetch failed:', error);
     res.status(500).json({ error: 'Unable to load orders.' });
@@ -1640,6 +1684,7 @@ app.get('/api/admin/orders', requireAdmin, async (_req: AuthRequest, res: Respon
 const updateOrderSchema = z.object({
   trackingStatus: z.enum(VALID_TRACKING_STATUSES).optional(),
   paymentStatus: z.enum(VALID_PAYMENT_STATUSES).optional(),
+  archived: z.boolean().optional(),
 });
 
 app.patch('/api/admin/orders/:id', requireAdmin, async (req: AuthRequest, res: Response) => {
@@ -1653,19 +1698,49 @@ app.patch('/api/admin/orders/:id', requireAdmin, async (req: AuthRequest, res: R
     res.status(400).json({ error: 'Invalid status value.' });
     return;
   }
+  if (
+    parsed.data.trackingStatus === undefined &&
+    parsed.data.paymentStatus === undefined &&
+    parsed.data.archived === undefined
+  ) {
+    res.status(400).json({ error: 'No order updates provided.' });
+    return;
+  }
   try {
     const sbAdmin = await resolveSupabaseAdminClient();
     if (sbAdmin) {
       const patch: Record<string, unknown> = {};
-      if (parsed.data.trackingStatus) patch['tracking_status'] = parsed.data.trackingStatus;
-      if (parsed.data.paymentStatus) patch['payment_status'] = parsed.data.paymentStatus;
+      if (parsed.data.trackingStatus !== undefined) {
+        patch['tracking_status'] = parsed.data.trackingStatus;
+      }
+      if (parsed.data.paymentStatus !== undefined) {
+        patch['payment_status'] = parsed.data.paymentStatus;
+      }
+      if (parsed.data.archived !== undefined) {
+        patch['archived'] = parsed.data.archived;
+        patch['archived_at'] = parsed.data.archived ? new Date().toISOString() : null;
+      }
       const { data: updated, error } = await sbAdmin
         .from('orders')
         .update(patch)
         .eq('id', orderId)
         .select('*')
         .maybeSingle();
-      if (error) throw error;
+      if (error) {
+        const errCode = (error as { code?: string }).code;
+        const errMsg = String(error.message || '');
+        if (
+          parsed.data.archived !== undefined &&
+          (errCode === '42703' || errCode === 'PGRST204' || errMsg.includes('archived'))
+        ) {
+          res.status(409).json({
+            error:
+              'Add the archived column to your Supabase orders table first (run the ALTER TABLE SQL provided) to enable archiving.',
+          });
+          return;
+        }
+        throw error;
+      }
       if (!updated) {
         res.status(404).json({ error: 'Order not found.' });
         return;
@@ -1673,9 +1748,22 @@ app.patch('/api/admin/orders/:id', requireAdmin, async (req: AuthRequest, res: R
       res.json({ order: serializeSupabaseOrder(updated as SupabaseOrderRow) });
       return;
     }
+
+    const dbPatch: Partial<typeof orders.$inferInsert> = {};
+    if (parsed.data.trackingStatus !== undefined) {
+      dbPatch.trackingStatus = parsed.data.trackingStatus;
+    }
+    if (parsed.data.paymentStatus !== undefined) {
+      dbPatch.paymentStatus = parsed.data.paymentStatus;
+    }
+    if (parsed.data.archived !== undefined) {
+      dbPatch.archived = parsed.data.archived;
+      dbPatch.archivedAt = parsed.data.archived ? new Date() : null;
+    }
+
     const [updated] = await db
       .update(orders)
-      .set(parsed.data)
+      .set(dbPatch)
       .where(eq(orders.id, orderId))
       .returning();
     if (!updated) {

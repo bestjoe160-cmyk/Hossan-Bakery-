@@ -305,6 +305,8 @@ export interface SupabaseOrderRow {
   payment_status: string;
   payment_reference: string;
   tracking_status: string;
+  archived?: boolean | null;
+  archived_at?: string | null;
   created_at: string | null;
 }
 
@@ -394,6 +396,8 @@ export function serializeSupabaseOrder(row: SupabaseOrderRow) {
     paymentStatus: row.payment_status,
     paymentReference: row.payment_reference,
     trackingStatus: row.tracking_status,
+    archived: Boolean(row.archived),
+    archivedAt: row.archived_at || null,
     createdAt: row.created_at || null,
   };
 }
