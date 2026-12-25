@@ -210,6 +210,10 @@ export function CheckoutPage() {
 
   const handlePaystackPayment = async () => {
     if (!validateForm(true)) return;
+    if (usingPlaceholderKey) {
+      setError('Online payment is temporarily unavailable. Please select Order via WhatsApp to complete your order.');
+      return;
+    }
     setSubmitting(true);
     setError('');
     setCancelNotice('');
@@ -683,8 +687,9 @@ export function CheckoutPage() {
             <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
               <AlertCircle className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
               <span>
-                Using placeholder key (<span className="font-mono">pk_test_YOUR_PUBLIC_KEY</span>). Set{' '}
-                <span className="font-mono">VITE_PAYSTACK_PUBLIC_KEY</span> in Settings → Secrets to accept real Paystack payments.
+                Live Paystack keys are not configured yet in this environment. Set{' '}
+                <span className="font-mono">VITE_PAYSTACK_PUBLIC_KEY</span> and{' '}
+                <span className="font-mono">PAYSTACK_SECRET_KEY</span> in Settings → Secrets, or use Order via WhatsApp.
               </span>
             </div>
           )}

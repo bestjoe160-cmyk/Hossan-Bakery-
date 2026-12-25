@@ -249,14 +249,13 @@ app.get('/api/config', async (_req: Request, res: Response) => {
       '',
     ),
     storePhone: process.env['VITE_STORE_PHONE'] || '+234 802 655 3251',
-    paystackPublicKey:
-      (
-        process.env['VITE_PAYSTACK_PUBLIC_KEY'] ||
-        process.env['PAYSTACK_PUBLIC_KEY'] ||
-        ''
-      )
-        .trim()
-        .replace(/^['"]|['"]$/g, '') || 'pk_test_YOUR_PUBLIC_KEY',
+    paystackPublicKey: (
+      process.env['VITE_PAYSTACK_PUBLIC_KEY'] ||
+      process.env['PAYSTACK_PUBLIC_KEY'] ||
+      ''
+    )
+      .trim()
+      .replace(/^['"]|['"]$/g, ''),
     paystackServerVerifyConfigured: Boolean(
       (
         process.env['PAYSTACK_SECRET_KEY'] ||

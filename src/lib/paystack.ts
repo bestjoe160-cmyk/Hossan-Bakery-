@@ -62,7 +62,7 @@ export function generatePaystackReference(prefix = 'HSN'): string {
 
 export function isPlaceholderPaystackKey(key: string): boolean {
   const trimmed = key.trim();
-  return !trimmed || trimmed === 'pk_test_YOUR_PUBLIC_KEY' || trimmed.includes('YOUR_PUBLIC_KEY');
+  return !trimmed || trimmed.includes('YOUR_PUBLIC_KEY');
 }
 
 export function ensurePaystackScriptLoaded(): Promise<PaystackPopGlobal> {
