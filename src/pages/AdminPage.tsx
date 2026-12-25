@@ -99,11 +99,19 @@ export function AdminPage() {
   const [orderView, setOrderView] = useState<'active' | 'archived'>('active');
   const [archiveTarget, setArchiveTarget] = useState<OrderRecord | null>(null);
   const [archivingId, setArchivingId] = useState<number | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<OrderRecord | null>(null);
+  const [deletingOrderId, setDeletingOrderId] = useState<number | null>(null);
+  const [clearScope, setClearScope] = useState<'archived' | 'all' | null>(null);
+  const [clearConfirmed, setClearConfirmed] = useState(false);
+  const [clearingOrders, setClearingOrders] = useState(false);
 
   const handleUnauthorized = useCallback(() => {
     setSessionToken(null);
     setShowProductForm(false);
     setArchiveTarget(null);
+    setDeleteTarget(null);
+    setClearScope(null);
+    setClearConfirmed(false);
     setAuthError('Your session expired. Please enter the admin password again.');
   }, []);
 
@@ -332,6 +340,82 @@ export function AdminPage() {
       );
     } finally {
       setArchivingId(null);
+    }
+  };
+
+  const handleConfirmDeleteOrder = async () => {
+    if (!deleteTarget) return;
+    const target = deleteTarget;
+    setDeletingOrderId(target.id);
+    try {
+      const res = await adminFetch(`/api/admin/orders/${target.id}`, {
+        method: 'DELETE',
+      });
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(errBody?.error || 'Unable to permanently delete order.');
+      }
+      setOrders((prev) => prev.filter((o) => o.id !== target.id));
+      const ovRes = await adminFetch('/api/admin/overview');
+      if (ovRes.ok) setOverview((await ovRes.json()).overview);
+      setDeleteTarget(null);
+      showToast(`Order ${target.trackingId} permanently deleted.`);
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message ? err.message : 'Unable to permanently delete order.';
+      showToast(message, 'error');
+    } finally {
+      setDeletingOrderId(null);
+    }
+  };
+
+  const openClearModal = (scope: 'archived' | 'all') => {
+    setClearConfirmed(false);
+    setClearScope(scope);
+  };
+
+  const handleConfirmClearOrders = async () => {
+    if (!clearScope || !clearConfirmed) return;
+    const scope = clearScope;
+    setClearingOrders(true);
+    try {
+      const res = await adminFetch(`/api/admin/orders?scope=${scope}`, {
+        method: 'DELETE',
+      });
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(errBody?.error || 'Unable to clear orders.');
+      }
+      const data = (await res.json()) as { deletedCount?: number };
+      const count = data.deletedCount ?? 0;
+      if (scope === 'all') {
+        setOrders([]);
+        setOrderView('active');
+      } else {
+        setOrders((prev) => prev.filter((o) => !o.archived));
+      }
+      const ovRes = await adminFetch('/api/admin/overview');
+      if (ovRes.ok) setOverview((await ovRes.json()).overview);
+      setClearScope(null);
+      setClearConfirmed(false);
+      showToast(
+        scope === 'all'
+          ? `Cleared ${count} order${count === 1 ? '' : 's'} (active & archived).`
+          : `Cleared ${count} archived order${count === 1 ? '' : 's'}.`,
+      );
+    } catch (err) {
+      const message = err instanceof Error && err.message ? err.message : 'Unable to clear orders.';
+      showToast(message, 'error');
+    } finally {
+      setClearingOrders(false);
     }
   };
 
@@ -764,38 +848,62 @@ export function AdminPage() {
               )}
             </div>
 
-            <div
-              role="tablist"
-              aria-label="Filter active or archived orders"
-              className="inline-flex rounded-md border border-neutral-200 bg-neutral-50 p-0.5"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={orderView === 'active'}
-                onClick={() => setOrderView('active')}
-                className={`rounded px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  orderView === 'active'
-                    ? 'bg-white text-[#282828] shadow-sm'
-                    : 'text-neutral-600 hover:text-[#282828]'
-                }`}
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                role="tablist"
+                aria-label="Filter active or archived orders"
+                className="inline-flex rounded-md border border-neutral-200 bg-neutral-50 p-0.5"
               >
-                Active ({activeOrders.length})
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={orderView === 'archived'}
-                onClick={() => setOrderView('archived')}
-                className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  orderView === 'archived'
-                    ? 'bg-white text-[#282828] shadow-sm'
-                    : 'text-neutral-600 hover:text-[#282828]'
-                }`}
-              >
-                <Archive className="h-3.5 w-3.5" />
-                <span>Archived ({archivedOrders.length})</span>
-              </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={orderView === 'active'}
+                  onClick={() => setOrderView('active')}
+                  className={`rounded px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    orderView === 'active'
+                      ? 'bg-white text-[#282828] shadow-sm'
+                      : 'text-neutral-600 hover:text-[#282828]'
+                  }`}
+                >
+                  Active ({activeOrders.length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={orderView === 'archived'}
+                  onClick={() => setOrderView('archived')}
+                  className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    orderView === 'archived'
+                      ? 'bg-white text-[#282828] shadow-sm'
+                      : 'text-neutral-600 hover:text-[#282828]'
+                  }`}
+                >
+                  <Archive className="h-3.5 w-3.5" />
+                  <span>Archived ({archivedOrders.length})</span>
+                </button>
+              </div>
+
+              {orderView === 'archived' && archivedOrders.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => openClearModal('archived')}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-red-200 bg-red-50 px-3 text-xs font-semibold text-red-700 hover:bg-red-100 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Clear Archived</span>
+                </button>
+              )}
+
+              {orders.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => openClearModal('all')}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-red-300 bg-white px-3 text-xs font-semibold text-red-700 hover:bg-red-50 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Clear All Orders</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -933,6 +1041,16 @@ export function AdminPage() {
                               <span>Archive</span>
                             </button>
                           )}
+                          <button
+                            type="button"
+                            disabled={deletingOrderId === ord.id}
+                            onClick={() => setDeleteTarget(ord)}
+                            aria-label={`Permanently delete order ${ord.trackingId}`}
+                            className="inline-flex h-8 items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 text-[11px] font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>Delete</span>
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -1520,6 +1638,185 @@ export function AdminPage() {
               >
                 <Archive className="h-3.5 w-3.5" />
                 <span>{archivingId === archiveTarget.id ? 'Archiving...' : 'Archive Order'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Permanent Single Order Delete Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-order-modal-title"
+        >
+          <button
+            type="button"
+            aria-label="Cancel deleting order"
+            disabled={deletingOrderId === deleteTarget.id}
+            onClick={() => setDeleteTarget(null)}
+            className="absolute inset-0 bg-black/50 backdrop-blur-[1px] cursor-pointer disabled:cursor-default"
+          />
+          <div className="relative z-10 w-full max-w-md rounded-lg bg-white p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-red-50 text-red-700">
+                  <Trash2 className="h-4.5 w-4.5" />
+                </div>
+                <h3
+                  id="delete-order-modal-title"
+                  className="font-display text-base font-bold text-[#282828]"
+                >
+                  Permanently Delete {deleteTarget.trackingId}?
+                </h3>
+              </div>
+              <button
+                type="button"
+                aria-label="Close delete confirmation"
+                disabled={deletingOrderId === deleteTarget.id}
+                onClick={() => setDeleteTarget(null)}
+                className="rounded-md p-1 text-neutral-500 hover:bg-neutral-100 hover:text-[#282828] cursor-pointer disabled:opacity-50"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-2 text-sm text-neutral-600">
+              <p>
+                This will permanently remove the order for{' '}
+                <span className="font-semibold text-[#282828]">{deleteTarget.customerName}</span> (
+                <span className="font-semibold text-[#282828] tabular-nums">
+                  {formatNaira(deleteTarget.totalNgn)}
+                </span>
+                ) from your database.
+              </p>
+              <p className="text-xs font-medium text-red-700">
+                This action cannot be undone.
+              </p>
+            </div>
+
+            <div className="mt-6 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={deletingOrderId === deleteTarget.id}
+                onClick={() => setDeleteTarget(null)}
+                className="h-9 rounded-md border border-neutral-300 bg-white px-4 text-xs font-semibold text-[#282828] hover:bg-neutral-50 disabled:opacity-60 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingOrderId === deleteTarget.id}
+                onClick={() => void handleConfirmDeleteOrder()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-md bg-red-600 px-4 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60 cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>
+                  {deletingOrderId === deleteTarget.id ? 'Deleting...' : 'Delete Permanently'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Clear Orders Confirmation Modal */}
+      {clearScope && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="clear-orders-modal-title"
+        >
+          <button
+            type="button"
+            aria-label="Cancel clearing orders"
+            disabled={clearingOrders}
+            onClick={() => {
+              setClearScope(null);
+              setClearConfirmed(false);
+            }}
+            className="absolute inset-0 bg-black/50 backdrop-blur-[1px] cursor-pointer disabled:cursor-default"
+          />
+          <div className="relative z-10 w-full max-w-md rounded-lg bg-white p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-red-50 text-red-700">
+                  <Trash2 className="h-4.5 w-4.5" />
+                </div>
+                <h3
+                  id="clear-orders-modal-title"
+                  className="font-display text-base font-bold text-[#282828]"
+                >
+                  {clearScope === 'all'
+                    ? `Clear All Orders (${orders.length})?`
+                    : `Clear Archived Orders (${archivedOrders.length})?`}
+                </h3>
+              </div>
+              <button
+                type="button"
+                aria-label="Close clear confirmation"
+                disabled={clearingOrders}
+                onClick={() => {
+                  setClearScope(null);
+                  setClearConfirmed(false);
+                }}
+                className="rounded-md p-1 text-neutral-500 hover:bg-neutral-100 hover:text-[#282828] cursor-pointer disabled:opacity-50"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3 text-sm text-neutral-600">
+              <p>
+                {clearScope === 'all'
+                  ? `This will permanently delete all ${orders.length} order${orders.length === 1 ? '' : 's'} — both active (${activeOrders.length}) and archived (${archivedOrders.length}) — and reset order sales totals to ₦0.`
+                  : `This will permanently delete all ${archivedOrders.length} archived order${archivedOrders.length === 1 ? '' : 's'} from your database. Active orders (${activeOrders.length}) will not be affected.`}
+              </p>
+
+              <label className="flex items-start gap-2.5 rounded-md border border-red-200 bg-red-50/70 p-3 text-xs font-medium text-red-900 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={clearConfirmed}
+                  onChange={(e) => setClearConfirmed(e.target.checked)}
+                  disabled={clearingOrders}
+                  className="mt-0.5 h-4 w-4 rounded border-red-300 text-red-600 focus:ring-red-500"
+                />
+                <span>
+                  I understand this permanently deletes{' '}
+                  {clearScope === 'all' ? 'all active and archived orders' : 'all archived orders'}{' '}
+                  and cannot be undone.
+                </span>
+              </label>
+            </div>
+
+            <div className="mt-6 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={clearingOrders}
+                onClick={() => {
+                  setClearScope(null);
+                  setClearConfirmed(false);
+                }}
+                className="h-9 rounded-md border border-neutral-300 bg-white px-4 text-xs font-semibold text-[#282828] hover:bg-neutral-50 disabled:opacity-60 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={clearingOrders || !clearConfirmed}
+                onClick={() => void handleConfirmClearOrders()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-md bg-red-600 px-4 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>
+                  {clearingOrders
+                    ? 'Clearing...'
+                    : clearScope === 'all'
+                      ? 'Clear All Orders'
+                      : 'Clear Archived'}
+                </span>
               </button>
             </div>
           </div>

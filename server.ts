@@ -1777,6 +1777,96 @@ app.patch('/api/admin/orders/:id', requireAdmin, async (req: AuthRequest, res: R
   }
 });
 
+app.delete('/api/admin/orders/:id', requireAdmin, async (req: AuthRequest, res: Response) => {
+  const orderId = Number(req.params['id']);
+  if (!Number.isInteger(orderId) || orderId <= 0) {
+    res.status(400).json({ error: 'Invalid order ID.' });
+    return;
+  }
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      const { data: deleted, error } = await sbAdmin
+        .from('orders')
+        .delete()
+        .eq('id', orderId)
+        .select('id')
+        .maybeSingle();
+      if (error) throw error;
+      if (!deleted) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+      res.json({ ok: true, id: deleted.id });
+      return;
+    }
+
+    const [deleted] = await db
+      .delete(orders)
+      .where(eq(orders.id, orderId))
+      .returning({ id: orders.id });
+    if (!deleted) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    res.json({ ok: true, id: deleted.id });
+  } catch (error) {
+    console.error('Admin order delete failed:', error);
+    res.status(500).json({ error: 'Unable to delete order.' });
+  }
+});
+
+app.delete('/api/admin/orders', requireAdmin, async (req: AuthRequest, res: Response) => {
+  const scope = String(req.query['scope'] || '').toLowerCase();
+  if (scope !== 'all' && scope !== 'archived' && scope !== 'active') {
+    res.status(400).json({ error: 'Specify scope=all, scope=archived, or scope=active.' });
+    return;
+  }
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      let query = sbAdmin.from('orders').delete();
+      if (scope === 'all') {
+        query = query.gt('id', 0);
+      } else if (scope === 'archived') {
+        query = query.eq('archived', true);
+      } else {
+        query = query.eq('archived', false);
+      }
+      const { data: deleted, error } = await query.select('id');
+      if (error) {
+        const errCode = (error as { code?: string }).code;
+        const errMsg = String(error.message || '');
+        if (
+          scope !== 'all' &&
+          (errCode === '42703' || errCode === 'PGRST204' || errMsg.includes('archived'))
+        ) {
+          res.status(409).json({
+            error:
+              'Add the archived column to your Supabase orders table first, or use Clear All Orders.',
+          });
+          return;
+        }
+        throw error;
+      }
+      res.json({ ok: true, scope, deletedCount: (deleted || []).length });
+      return;
+    }
+
+    const deleted =
+      scope === 'all'
+        ? await db.delete(orders).returning({ id: orders.id })
+        : scope === 'archived'
+          ? await db.delete(orders).where(eq(orders.archived, true)).returning({ id: orders.id })
+          : await db.delete(orders).where(eq(orders.archived, false)).returning({ id: orders.id });
+
+    res.json({ ok: true, scope, deletedCount: deleted.length });
+  } catch (error) {
+    console.error('Admin bulk order delete failed:', error);
+    res.status(500).json({ error: 'Unable to clear orders.' });
+  }
+});
+
 app.get('/api/admin/cake-inquiries', requireAdmin, async (_req: AuthRequest, res: Response) => {
   try {
     const sbAdmin = await resolveSupabaseAdminClient();
