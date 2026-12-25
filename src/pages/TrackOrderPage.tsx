@@ -16,6 +16,7 @@ import {
   ORDER_STATUS_LABELS,
 } from '../lib/constants';
 import { buildWhatsAppLink } from '../lib/format';
+import { buildOrderWhatsAppMessage, isPaidOrSubmittedOrder } from '../lib/whatsapp';
 import type { OrderRecord } from '../lib/types';
 
 const STEP_ICONS = [Clock, ChefHat, Truck, Home];
@@ -177,6 +178,20 @@ export function TrackOrderPage() {
           <PrintableReceipt order={order} showActions />
 
           <div className="no-print flex flex-wrap items-center gap-3">
+            {isPaidOrSubmittedOrder(order) && (
+              <a
+                href={buildWhatsAppLink(
+                  config.whatsappNumber,
+                  buildOrderWhatsAppMessage(order),
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-10 items-center gap-2 rounded-md bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-800 transition-colors"
+              >
+                <MessageCircle className="h-4 w-4" />
+                <span>Send Paid Receipt on WhatsApp</span>
+              </a>
+            )}
             <a
               href={buildWhatsAppLink(
                 config.whatsappNumber,

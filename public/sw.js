@@ -1,4 +1,4 @@
-const CACHE_NAME = 'hosanna-shell-v7';
+const CACHE_NAME = 'hosanna-shell-v8';
 const SHELL_ASSETS = [
   '/',
   '/manifest.json',
@@ -88,9 +88,32 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Same-origin static assets only (stale-while-revalidate).
   if (url.origin !== self.location.origin) return;
 
+  // Network-first for app scripts, styles, and manifest so checkout fixes are never stale.
+  const isCodeOrManifest =
+    url.pathname.endsWith('.js') ||
+    url.pathname.endsWith('.css') ||
+    url.pathname.endsWith('.json') ||
+    request.destination === 'script' ||
+    request.destination === 'style';
+
+  if (isCodeOrManifest) {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response && response.status === 200 && response.type === 'basic') {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => undefined);
+          }
+          return response;
+        })
+        .catch(() => caches.match(request)),
+    );
+    return;
+  }
+
+  // Same-origin images/icons (stale-while-revalidate).
   event.respondWith(
     caches.match(request).then((cached) => {
       const networkFetch = fetch(request)

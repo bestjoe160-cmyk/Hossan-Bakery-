@@ -6,8 +6,11 @@ createRoot(document.getElementById('root')!).render(<App />);
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
-      // Gracefully ignore registration errors in restricted preview frames
-    });
+    navigator.serviceWorker
+      .register('/sw.js', { scope: '/' })
+      .then((reg) => reg.update().catch(() => undefined))
+      .catch(() => {
+        // Gracefully ignore registration errors in restricted preview frames
+      });
   });
 }

@@ -22,16 +22,15 @@ import { useStore } from '../context/StoreContext';
 import {
   DELIVERY_OPTIONS,
   PAYSTACK_PUBLIC_KEY,
-  STORE_ADDRESS,
   type DeliveryMethodId,
 } from '../lib/constants';
 import { buildWhatsAppLink, formatNaira } from '../lib/format';
+import { isPlaceholderPaystackKey, nairaToKobo } from '../lib/paystack';
 import {
-  ensurePaystackScriptLoaded,
-  generatePaystackReference,
-  isPlaceholderPaystackKey,
-  nairaToKobo,
-} from '../lib/paystack';
+  buildOrderWhatsAppMessage,
+  isPaidOrSubmittedOrder,
+  type PaidOrderMeta,
+} from '../lib/whatsapp';
 import type { OrderRecord } from '../lib/types';
 
 interface BankTransferDetails {
@@ -81,13 +80,7 @@ export function CheckoutPage() {
   const [error, setError] = useState('');
   const [cancelNotice, setCancelNotice] = useState('');
   const [receipt, setReceipt] = useState<OrderRecord | null>(null);
-  const [paystackResult, setPaystackResult] = useState<{
-    reference: string;
-    verified: boolean;
-    pendingVerification: boolean;
-    paymentChannel?: string;
-    paidAt?: string;
-  } | null>(null);
+  const [paystackResult, setPaystackResult] = useState<PaidOrderMeta | null>(null);
   const [waRedirectSeconds, setWaRedirectSeconds] = useState<number | null>(null);
   const [waRedirectDone, setWaRedirectDone] = useState(false);
   const [waAutoCancelled, setWaAutoCancelled] = useState(false);
@@ -275,119 +268,11 @@ export function CheckoutPage() {
     return true;
   };
 
-  const formatPaymentChannel = (raw?: string): string => {
-    const clean = String(raw || '').toLowerCase().trim();
-    if (clean === 'bank_transfer' || clean === 'dedicated_nuban') return 'Bank Transfer (Paystack)';
-    if (clean === 'card') return 'Debit / Credit Card (Paystack)';
-    if (clean === 'ussd') return 'USSD (Paystack)';
-    if (clean === 'bank') return 'Bank Account (Paystack)';
-    if (clean === 'qr') return 'QR Code (Paystack)';
-    return 'Paystack Online Payment (NGN)';
-  };
-
-  const formatPaymentTimestamp = (iso?: string | null): string => {
-    const date = iso ? new Date(iso) : new Date();
-    if (Number.isNaN(date.getTime())) return new Date().toLocaleString('en-NG');
-    return date.toLocaleString('en-NG', {
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit',
-      hour12: true,
-    });
-  };
-
-  const buildOrderWhatsAppMessage = (
-    order: OrderRecord,
-    paidInfo?: {
-      reference: string;
-      verified: boolean;
-      pendingVerification: boolean;
-      paymentChannel?: string;
-      paidAt?: string;
-    } | null,
-  ): string => {
-    const deliveryLabel =
-      DELIVERY_OPTIONS.find((d) => d.id === order.deliveryMethod)?.label ||
-      order.deliveryMethod;
-
-    if (paidInfo) {
-      const detailedItems = order.items.map(
-        (item, index) =>
-          `${index + 1}. ${item.name}\n   Qty: ${item.quantity} × ${formatNaira(item.priceNgn)} = ${formatNaira(item.priceNgn * item.quantity)}`,
-      );
-
-      return [
-        `Hello Hosanna Bakery & Gifted Collections!`,
-        paidInfo.verified
-          ? `✅ *NEW PAID ORDER CONFIRMED*`
-          : `*NEW ORDER — PAYMENT SUBMITTED*`,
-        ``,
-        `*--- PAYMENT DETAILS ---*`,
-        `Order ID: ${order.trackingId}`,
-        `Payment Status: ${paidInfo.verified ? 'Paid & Verified (Paystack)' : 'Pending Verification'}`,
-        `Payment Method: ${formatPaymentChannel(paidInfo.paymentChannel)}`,
-        `Transaction Ref: ${paidInfo.reference}`,
-        `Amount Paid: ${formatNaira(order.totalNgn)}`,
-        `Date & Time: ${formatPaymentTimestamp(paidInfo.paidAt || order.createdAt)}`,
-        ``,
-        `*--- CUSTOMER DETAILS ---*`,
-        `Full Name: ${order.customerName}`,
-        `Phone / WhatsApp: ${order.customerPhone}`,
-        order.customerEmail ? `Email: ${order.customerEmail}` : null,
-        ``,
-        `*--- DELIVERY DETAILS ---*`,
-        `Delivery Method: ${deliveryLabel}`,
-        `Delivery Address / Landmark: ${order.deliveryAddress || STORE_ADDRESS}`,
-        order.giftNote ? `Gift Card Note: ${order.giftNote}` : null,
-        ``,
-        `*--- PRODUCTS PURCHASED (${order.items.reduce((sum, i) => sum + i.quantity, 0)} item${order.items.reduce((sum, i) => sum + i.quantity, 0) === 1 ? '' : 's'}) ---*`,
-        ...detailedItems,
-        ``,
-        `Subtotal: ${formatNaira(order.subtotalNgn)}`,
-        `Delivery Fee: ${order.deliveryFeeNgn === 0 ? 'Free' : formatNaira(order.deliveryFeeNgn)}`,
-        `*TOTAL PAID: ${formatNaira(order.totalNgn)}*`,
-        ``,
-        `Please confirm receipt and begin preparing my order. Thank you!`,
-      ]
-        .filter((line) => line !== null)
-        .join('\n');
-    }
-
-    const itemLines = order.items.map(
-      (item, index) =>
-        `${index + 1}. ${item.name} × ${item.quantity} — ${formatNaira(item.priceNgn * item.quantity)}`,
-    );
-
-    return [
-      `Hello Hosanna Bakery & Gifted Collections!`,
-      `I would like to place an order.`,
-      ``,
-      `*Order ID:* ${order.trackingId}`,
-      `*Customer:* ${order.customerName}`,
-      `*Phone:* ${order.customerPhone}`,
-      order.customerEmail ? `*Email:* ${order.customerEmail}` : null,
-      `*Delivery Method:* ${deliveryLabel}`,
-      `*Delivery Address:* ${order.deliveryAddress || STORE_ADDRESS}`,
-      order.giftNote ? `*Gift Note:* ${order.giftNote}` : null,
-      ``,
-      `*Order Items:*`,
-      ...itemLines,
-      ``,
-      `Subtotal: ${formatNaira(order.subtotalNgn)}`,
-      `Delivery Fee: ${order.deliveryFeeNgn === 0 ? 'Free' : formatNaira(order.deliveryFeeNgn)}`,
-      `*Total: ${formatNaira(order.totalNgn)}*`,
-      ``,
-      `Please confirm availability and share bank transfer details.`,
-    ]
-      .filter((line) => line !== null)
-      .join('\n');
-  };
-
   // Redirect to WhatsApp automatically after a short 3-second confirmation countdown
   useEffect(() => {
-    if (!receipt || !paystackResult) {
+    const isPaidReceipt =
+      Boolean(receipt) && isPaidOrSubmittedOrder(receipt!, paystackResult);
+    if (!receipt || !isPaidReceipt) {
       setWaRedirectSeconds(null);
       setWaRedirectDone(false);
       setWaAutoCancelled(false);
@@ -395,7 +280,8 @@ export function CheckoutPage() {
       return;
     }
 
-    const txKey = `${receipt.trackingId}:${paystackResult.reference}`;
+    const txRef = paystackResult?.reference || receipt.paymentReference || receipt.trackingId;
+    const txKey = `${receipt.trackingId}:${txRef}`;
     if (waTriggeredForRef.current === txKey || waAutoCancelled) return;
 
     const targetMessage = buildOrderWhatsAppMessage(receipt, paystackResult);
@@ -425,20 +311,18 @@ export function CheckoutPage() {
       })();
 
       if (!inIframe) {
-        // Direct navigation to api.whatsapp.com works reliably on standalone browsers (Vercel/mobile/desktop)
         window.location.href = targetUrl;
       } else if (waAnchorRef.current) {
         try {
           waAnchorRef.current.click();
         } catch {
-          // Leave prominent button visible if sandbox blocks auto-opening
+          // Keep prominent WhatsApp button visible if preview sandbox blocks auto-opening
         }
       }
     }, 1000);
 
     return () => window.clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [receipt?.trackingId, paystackResult?.reference, waAutoCancelled, config.whatsappNumber]);
+  }, [receipt, paystackResult, waAutoCancelled, config.whatsappNumber]);
 
   const handleWhatsAppOrder = async () => {
     if (!validateForm(false)) return;
@@ -479,52 +363,6 @@ export function CheckoutPage() {
     }
   };
 
-  const finalizePaystackSuccess = async (order: OrderRecord, reference: string) => {
-    try {
-      const verifyRes = await fetch('/api/orders/verify-paystack', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          trackingId: order.trackingId,
-          reference,
-        }),
-      });
-      const verifyData = await verifyRes.json().catch(() => null);
-      if (verifyRes.ok && verifyData?.order) {
-        setReceipt(verifyData.order as OrderRecord);
-        setPaystackResult({
-          reference,
-          verified: Boolean(verifyData.verified),
-          pendingVerification: Boolean(verifyData.pendingVerification),
-          paymentChannel: verifyData.paymentChannel || '',
-          paidAt: verifyData.paidAt || new Date().toISOString(),
-        });
-      } else {
-        setReceipt({ ...order, paymentReference: reference, paymentStatus: 'Pending Verification' });
-        setPaystackResult({
-          reference,
-          verified: false,
-          pendingVerification: true,
-          paidAt: new Date().toISOString(),
-        });
-      }
-      clearCart();
-      showToast(`Payment received! Reference: ${reference}`);
-    } catch {
-      setReceipt({ ...order, paymentReference: reference, paymentStatus: 'Pending Verification' });
-      setPaystackResult({
-        reference,
-        verified: false,
-        pendingVerification: true,
-        paidAt: new Date().toISOString(),
-      });
-      clearCart();
-      showToast(`Payment received! Reference: ${reference}`);
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
   const handlePaystackPayment = async () => {
     if (!validateForm(true)) return;
     if (usingPlaceholderKey) {
@@ -534,32 +372,10 @@ export function CheckoutPage() {
     setSubmitting(true);
     setError('');
     setCancelNotice('');
+    setHostedPayUrl('');
+    setHostedTrackingId('');
 
     try {
-      const paystackPop = await ensurePaystackScriptLoaded();
-
-      // Always pull the latest public key from the server so stale cached config never forces test mode
-      let liveKey = publicKey;
-      try {
-        const cfgRes = await fetch('/api/config', { cache: 'no-store' });
-        if (cfgRes.ok) {
-          const cfgData = (await cfgRes.json().catch(() => null)) as {
-            paystackPublicKey?: string;
-          } | null;
-          if (cfgData?.paystackPublicKey?.trim()) {
-            liveKey = cfgData.paystackPublicKey.trim();
-          }
-        }
-      } catch {
-        // Fallback to already-loaded publicKey
-      }
-
-      if (isPlaceholderPaystackKey(liveKey)) {
-        throw new Error(
-          'Live Paystack public key is not active yet. Please refresh or use Order via WhatsApp.',
-        );
-      }
-
       const res = await fetch('/api/orders', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -583,48 +399,41 @@ export function CheckoutPage() {
       }
 
       const order = data.order as OrderRecord;
-      const ref = order.paymentReference || generatePaystackReference(order.trackingId);
-      const amountInKobo = nairaToKobo(order.totalNgn);
 
-      const handler = paystackPop.setup({
-        key: liveKey,
-        email: customerEmail.trim(),
-        amount: amountInKobo,
-        currency: 'NGN',
-        ref,
-        metadata: {
-          custom_fields: [
-            {
-              display_name: 'Full Name',
-              variable_name: 'full_name',
-              value: customerName.trim(),
-            },
-            {
-              display_name: 'Order ID',
-              variable_name: 'tracking_id',
-              value: order.trackingId,
-            },
-            {
-              display_name: 'Phone Number',
-              variable_name: 'phone_number',
-              value: customerPhone.trim(),
-            },
-          ],
-        },
-        callback: (response) => {
-          const txRef = response?.reference || ref;
-          void finalizePaystackSuccess(order, txRef);
-        },
-        onClose: () => {
-          setSubmitting(false);
-          setCancelNotice(
-            'Payment was cancelled before completion. Your cart items are still saved so you can try again or order via WhatsApp anytime.',
-          );
-          showToast('Payment window closed.', 'info');
-        },
+      const initRes = await fetch('/api/orders/initialize-paystack', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trackingId: order.trackingId }),
       });
+      const initData = (await initRes.json().catch(() => null)) as {
+        authorizationUrl?: string;
+        error?: string;
+      } | null;
 
-      handler.openIframe();
+      if (!initRes.ok || !initData?.authorizationUrl) {
+        throw new Error(
+          initData?.error || 'Could not start Paystack checkout right now. Please try Bank Transfer or WhatsApp.',
+        );
+      }
+
+      const inIframe = (() => {
+        try {
+          return window.self !== window.top;
+        } catch {
+          return true;
+        }
+      })();
+
+      if (!inIframe) {
+        // Standalone full-page Paystack checkout: native bank account copying works everywhere
+        window.location.href = initData.authorizationUrl;
+        return;
+      }
+
+      setHostedPayUrl(initData.authorizationUrl);
+      setHostedTrackingId(order.trackingId);
+      setSubmitting(false);
+      showToast('Paystack page ready — tap Open Paystack Payment Page below.');
     } catch (err) {
       setSubmitting(false);
       setError(
@@ -753,7 +562,11 @@ export function CheckoutPage() {
     // Last-resort selection fallback so the user can always tap their phone's native Copy menu
     if (fallbackElementId) {
       const target = document.getElementById(fallbackElementId);
-      if (target && window.getSelection) {
+      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+        target.focus();
+        target.select();
+        target.setSelectionRange(0, target.value.length);
+      } else if (target && window.getSelection) {
         const range = document.createRange();
         range.selectNodeContents(target);
         const selection = window.getSelection();
@@ -913,18 +726,23 @@ export function CheckoutPage() {
   };
 
   if (receipt) {
+    const isPaidReceipt = isPaidOrSubmittedOrder(receipt, paystackResult);
+    const isVerifiedPaid = paystackResult
+      ? paystackResult.verified
+      : receipt.paymentStatus === 'Paid';
+    const displayRef = paystackResult?.reference || receipt.paymentReference;
     const waMessage = buildOrderWhatsAppMessage(receipt, paystackResult);
     const waLink = buildWhatsAppLink(config.whatsappNumber, waMessage);
 
     return (
       <div className="mx-auto max-w-[780px] px-4 py-8 space-y-5">
         <div className="no-print space-y-4">
-          {paystackResult ? (
+          {isPaidReceipt ? (
             <div className="flex items-start gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-5 text-emerald-950">
               <CheckCircle2 className="h-6 w-6 text-emerald-600 shrink-0 mt-0.5" />
               <div className="text-sm space-y-1.5 flex-1">
                 <p className="font-display text-base font-bold">
-                  {paystackResult.verified
+                  {isVerifiedPaid
                     ? 'Payment Confirmed!'
                     : 'Payment Received — Confirmation Recorded'}
                 </p>
@@ -933,9 +751,11 @@ export function CheckoutPage() {
                   <strong className="tabular-nums">{formatNaira(receipt.totalNgn)}</strong> has been
                   received for Order <strong className="tabular-nums">{receipt.trackingId}</strong>.
                 </p>
-                <p className="text-xs font-mono text-emerald-900 pt-0.5">
-                  Transaction Reference: <strong>{paystackResult.reference}</strong>
-                </p>
+                {displayRef && (
+                  <p className="text-xs font-mono text-emerald-900 pt-0.5">
+                    Transaction Reference: <strong>{displayRef}</strong>
+                  </p>
+                )}
                 {!waAutoCancelled && waRedirectSeconds !== null && waRedirectSeconds > 0 && (
                   <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-300 bg-white/80 px-3 py-2 text-xs text-emerald-950">
                     <span>
@@ -958,7 +778,7 @@ export function CheckoutPage() {
                     If WhatsApp did not open automatically, tap the green button below to send your payment receipt and product list.
                   </p>
                 )}
-                {paystackResult.pendingVerification && (
+                {paystackResult?.pendingVerification && (
                   <p className="text-xs text-emerald-800/90 pt-0.5">
                     Our team will confirm settlement automatically once verification keys are active, or you can share this reference on WhatsApp for quick dispatch.
                   </p>
@@ -988,14 +808,14 @@ export function CheckoutPage() {
           >
             <MessageCircle className="h-5 w-5 shrink-0" />
             <span>
-              {paystackResult
-                ? 'OPEN WHATSAPP — SEND PAYMENT & ITEMS'
+              {isPaidReceipt
+                ? 'OPEN WHATSAPP — SEND PAID RECEIPT'
                 : 'SEND ORDER ON WHATSAPP'}
             </span>
             <ArrowRight className="h-4 w-4 shrink-0" />
           </a>
 
-          {paystackResult && (
+          {isPaidReceipt && (
             <div className="rounded-lg border border-neutral-200 bg-white p-4 space-y-2.5 shadow-sm">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs font-bold text-[#282828]">
@@ -1495,12 +1315,17 @@ export function CheckoutPage() {
                     <p className="text-[10px] font-semibold uppercase tracking-wide text-neutral-500">
                       Account Number
                     </p>
-                    <p
+                    <input
                       id="paystack-transfer-acct-num"
-                      className="font-mono text-xl font-extrabold tracking-wider text-[#282828] tabular-nums select-all"
-                    >
-                      {transferDetails.accountNumber}
-                    </p>
+                      type="text"
+                      readOnly
+                      inputMode="none"
+                      aria-label="Paystack bank transfer account number"
+                      value={transferDetails.accountNumber}
+                      onFocus={(e) => e.currentTarget.select()}
+                      onClick={(e) => e.currentTarget.select()}
+                      className="w-full max-w-[190px] bg-transparent font-mono text-xl font-extrabold tracking-wider text-[#282828] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#F68B1E]/40 rounded px-0.5 cursor-text"
+                    />
                   </div>
                   <button
                     type="button"
