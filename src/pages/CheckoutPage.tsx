@@ -84,7 +84,6 @@ export function CheckoutPage() {
   const [waRedirectSeconds, setWaRedirectSeconds] = useState<number | null>(null);
   const [waRedirectDone, setWaRedirectDone] = useState(false);
   const [waAutoCancelled, setWaAutoCancelled] = useState(false);
-  const [copiedWaMsg, setCopiedWaMsg] = useState(false);
   const waAnchorRef = useRef<HTMLAnchorElement | null>(null);
   const waTriggeredForRef = useRef<string>('');
 
@@ -276,7 +275,6 @@ export function CheckoutPage() {
       setWaRedirectSeconds(null);
       setWaRedirectDone(false);
       setWaAutoCancelled(false);
-      setCopiedWaMsg(false);
       return;
     }
 
@@ -287,8 +285,8 @@ export function CheckoutPage() {
     const targetMessage = buildOrderWhatsAppMessage(receipt, paystackResult);
     const targetUrl = buildWhatsAppLink(config.whatsappNumber, targetMessage);
 
-    setWaRedirectSeconds(3);
-    let remaining = 3;
+    setWaRedirectSeconds(2);
+    let remaining = 2;
 
     const timer = window.setInterval(() => {
       remaining -= 1;
@@ -814,67 +812,6 @@ export function CheckoutPage() {
             </span>
             <ArrowRight className="h-4 w-4 shrink-0" />
           </a>
-
-          {isPaidReceipt && (
-            <div className="rounded-lg border border-neutral-200 bg-white p-4 space-y-2.5 shadow-sm">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-bold text-[#282828]">
-                  WhatsApp Message Ready to Send
-                </p>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    let ok = false;
-                    try {
-                      if (navigator.clipboard && window.isSecureContext) {
-                        await navigator.clipboard.writeText(waMessage);
-                        ok = true;
-                      }
-                    } catch {
-                      ok = false;
-                    }
-                    if (!ok) {
-                      try {
-                        const ta = document.createElement('textarea');
-                        ta.value = waMessage;
-                        ta.setAttribute('readonly', '');
-                        ta.style.position = 'fixed';
-                        ta.style.opacity = '0';
-                        document.body.appendChild(ta);
-                        ta.select();
-                        ta.setSelectionRange(0, waMessage.length);
-                        ok = document.execCommand('copy');
-                        document.body.removeChild(ta);
-                      } catch {
-                        ok = false;
-                      }
-                    }
-                    if (ok) {
-                      setCopiedWaMsg(true);
-                      showToast('WhatsApp message copied!');
-                      window.setTimeout(() => setCopiedWaMsg(false), 2500);
-                    }
-                  }}
-                  className="inline-flex h-8 items-center gap-1.5 rounded border border-neutral-300 bg-neutral-50 px-2.5 text-[11px] font-semibold text-[#282828] hover:bg-neutral-100 cursor-pointer"
-                >
-                  {copiedWaMsg ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 text-emerald-700" />
-                      <span>Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5 text-neutral-600" />
-                      <span>Copy Message</span>
-                    </>
-                  )}
-                </button>
-              </div>
-              <pre className="whitespace-pre-wrap break-words rounded-md bg-neutral-50 border border-neutral-200 p-3 text-[11px] leading-relaxed text-neutral-700 font-sans max-h-56 overflow-y-auto select-all">
-                {waMessage}
-              </pre>
-            </div>
-          )}
         </div>
 
         <PrintableReceipt order={receipt} showActions />

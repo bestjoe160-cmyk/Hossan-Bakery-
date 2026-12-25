@@ -27,7 +27,7 @@ export function PrintableReceipt({ order, showActions = true }: PrintableReceipt
 
   const handleDownload = () => {
     downloadReceiptFile(order, config.storePhone);
-    showToast(`Receipt ${order.trackingId} downloaded.`);
+    showToast(`Receipt PDF ${order.trackingId} downloaded.`);
   };
 
   return (
@@ -165,7 +165,7 @@ export function PrintableReceipt({ order, showActions = true }: PrintableReceipt
             className="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-neutral-300 bg-white px-4 text-xs font-semibold text-[#282828] hover:bg-neutral-100 transition-colors cursor-pointer"
           >
             <Download className="h-4 w-4" />
-            <span>Download Copy (.txt)</span>
+            <span>Download PDF</span>
           </button>
         </div>
       )}
