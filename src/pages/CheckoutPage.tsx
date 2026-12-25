@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   MessageCircle,
@@ -9,6 +9,12 @@ import {
   CreditCard,
   ShieldCheck,
   AlertCircle,
+  ExternalLink,
+  Copy,
+  Check,
+  Landmark,
+  Clock,
+  RefreshCw,
 } from 'lucide-react';
 import { ProductImage } from '../components/ProductImage';
 import { PrintableReceipt } from '../components/PrintableReceipt';
@@ -28,12 +34,31 @@ import {
 } from '../lib/paystack';
 import type { OrderRecord } from '../lib/types';
 
+interface BankTransferDetails {
+  accountNumber: string;
+  accountName: string;
+  bankName: string;
+  amountNgn: number;
+  reference: string;
+  trackingId: string;
+  expiresAt: string;
+  displayText: string;
+  order: OrderRecord;
+}
+
+type PaymentChoice = 'bank_transfer' | 'paystack' | 'whatsapp_transfer';
+
 export function CheckoutPage() {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { cart, cartSubtotalNgn, clearCart, config, showToast } = useStore();
 
-  const initialMethod =
-    searchParams.get('method') === 'whatsapp' ? 'whatsapp_transfer' : 'paystack';
+  const methodParam = searchParams.get('method');
+  const initialMethod: PaymentChoice =
+    methodParam === 'whatsapp'
+      ? 'whatsapp_transfer'
+      : methodParam === 'card'
+        ? 'paystack'
+        : 'bank_transfer';
 
   const [customerName, setCustomerName] = useState('');
   const [customerEmail, setCustomerEmail] = useState('');
@@ -41,10 +66,18 @@ export function CheckoutPage() {
   const [deliveryMethod, setDeliveryMethod] = useState<DeliveryMethodId>('auchi_dispatch');
   const [deliveryAddress, setDeliveryAddress] = useState('');
   const [giftNote, setGiftNote] = useState('');
-  const [paymentChoice, setPaymentChoice] = useState<'paystack' | 'whatsapp_transfer'>(
-    initialMethod,
-  );
+  const [paymentChoice, setPaymentChoice] = useState<PaymentChoice>(initialMethod);
   const [submitting, setSubmitting] = useState(false);
+  const [initializingHosted, setInitializingHosted] = useState(false);
+  const [generatingTransfer, setGeneratingTransfer] = useState(false);
+  const [checkingTransfer, setCheckingTransfer] = useState(false);
+  const [transferDetails, setTransferDetails] = useState<BankTransferDetails | null>(null);
+  const [transferStatusNote, setTransferStatusNote] = useState('');
+  const [transferCountdown, setTransferCountdown] = useState('');
+  const [copiedField, setCopiedField] = useState<'account' | 'amount' | 'link' | null>(null);
+  const [verifyingReturn, setVerifyingReturn] = useState(false);
+  const [hostedPayUrl, setHostedPayUrl] = useState('');
+  const [hostedTrackingId, setHostedTrackingId] = useState('');
   const [error, setError] = useState('');
   const [cancelNotice, setCancelNotice] = useState('');
   const [receipt, setReceipt] = useState<OrderRecord | null>(null);
@@ -60,6 +93,142 @@ export function CheckoutPage() {
   const selectedDelivery =
     DELIVERY_OPTIONS.find((opt) => opt.id === deliveryMethod) ?? DELIVERY_OPTIONS[0];
   const totalNgn = cartSubtotalNgn + selectedDelivery.feeNgn;
+
+  // Clear previously generated links/accounts when order inputs change
+  useEffect(() => {
+    setHostedPayUrl('');
+    setHostedTrackingId('');
+    setTransferDetails(null);
+    setTransferStatusNote('');
+    setCopiedField(null);
+  }, [cart, deliveryMethod, paymentChoice]);
+
+  // Countdown timer for active bank transfer account
+  useEffect(() => {
+    if (!transferDetails?.expiresAt) {
+      setTransferCountdown('');
+      return;
+    }
+    const updateCountdown = () => {
+      const remainingMs = new Date(transferDetails.expiresAt).getTime() - Date.now();
+      if (Number.isNaN(remainingMs) || remainingMs <= 0) {
+        setTransferCountdown('Expired');
+        return;
+      }
+      const totalSec = Math.floor(remainingMs / 1000);
+      const mins = Math.floor(totalSec / 60);
+      const secs = totalSec % 60;
+      setTransferCountdown(`${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`);
+    };
+    updateCountdown();
+    const timer = window.setInterval(updateCountdown, 1000);
+    return () => window.clearInterval(timer);
+  }, [transferDetails?.expiresAt]);
+
+  // Poll Paystack quietly every 8 seconds while waiting for the bank transfer to arrive
+  useEffect(() => {
+    if (!transferDetails || receipt) return;
+    if (transferCountdown === 'Expired') return;
+
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await fetch('/api/orders/verify-paystack', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            trackingId: transferDetails.trackingId,
+            reference: transferDetails.reference,
+          }),
+        });
+        const data = await res.json().catch(() => null);
+        if (cancelled) return;
+        if (res.ok && data?.verified && data?.order) {
+          setReceipt(data.order as OrderRecord);
+          setPaystackResult({
+            reference: transferDetails.reference,
+            verified: true,
+            pendingVerification: false,
+          });
+          setTransferDetails(null);
+          clearCart();
+          showToast(`Payment confirmed! Order ${transferDetails.trackingId}`);
+        }
+      } catch {
+        // Ignore transient polling failures
+      }
+    };
+
+    const interval = window.setInterval(() => {
+      void poll();
+    }, 8000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [transferDetails, receipt, transferCountdown, clearCart, showToast]);
+
+  // Auto-verify payment when Paystack redirects back to /checkout?trackingId=...&reference=...
+  useEffect(() => {
+    const returnTrackingId = searchParams.get('trackingId')?.trim() || '';
+    const returnReference =
+      searchParams.get('reference')?.trim() || searchParams.get('trxref')?.trim() || '';
+    if (!returnTrackingId || !returnReference) return;
+
+    let cancelled = false;
+    setVerifyingReturn(true);
+    setError('');
+
+    fetch('/api/orders/verify-paystack', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        trackingId: returnTrackingId,
+        reference: returnReference,
+      }),
+    })
+      .then(async (res) => {
+        const data = await res.json().catch(() => null);
+        if (cancelled) return;
+        if (res.ok && data?.order) {
+          setReceipt(data.order as OrderRecord);
+          setPaystackResult({
+            reference: returnReference,
+            verified: Boolean(data.verified),
+            pendingVerification: Boolean(data.pendingVerification),
+          });
+          clearCart();
+          showToast(
+            data.verified
+              ? `Payment confirmed! Reference: ${returnReference}`
+              : `Payment recorded for ${returnTrackingId}.`,
+          );
+        } else {
+          setError(
+            data?.error ||
+              `We could not verify payment ${returnReference} yet. Please check Track Order or contact us on WhatsApp.`,
+          );
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setError(
+            'Could not verify your Paystack return right now. Please check Track Order or reach us on WhatsApp.',
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setVerifyingReturn(false);
+          setSearchParams({}, { replace: true });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [searchParams, setSearchParams, clearCart, showToast]);
 
   const validateForm = (requireEmail: boolean): boolean => {
     setCancelNotice('');
@@ -318,8 +487,275 @@ export function CheckoutPage() {
     }
   };
 
+  const handleHostedPaystack = async () => {
+    if (!validateForm(true)) return;
+    if (usingPlaceholderKey) {
+      setError('Online payment is temporarily unavailable. Please select Order via WhatsApp to complete your order.');
+      return;
+    }
+
+    setInitializingHosted(true);
+    setError('');
+    setCancelNotice('');
+    setHostedPayUrl('');
+    setHostedTrackingId('');
+    setCopiedField(null);
+
+    try {
+      const orderRes = await fetch('/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: customerName.trim(),
+          customerEmail: customerEmail.trim(),
+          customerPhone: customerPhone.trim(),
+          deliveryMethod,
+          deliveryAddress: deliveryAddress.trim(),
+          giftNote: giftNote.trim(),
+          paymentMethod: 'paystack',
+          items: cart.map((item) => ({
+            productId: item.productId,
+            quantity: item.quantity,
+          })),
+        }),
+      });
+      const orderData = await orderRes.json().catch(() => null);
+      if (!orderRes.ok || !orderData?.order) {
+        throw new Error(orderData?.error || 'Could not create your order right now.');
+      }
+
+      const order = orderData.order as OrderRecord;
+
+      const initRes = await fetch('/api/orders/initialize-paystack', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trackingId: order.trackingId }),
+      });
+      const initData = (await initRes.json().catch(() => null)) as {
+        authorizationUrl?: string;
+        error?: string;
+      } | null;
+
+      if (!initRes.ok || !initData?.authorizationUrl) {
+        throw new Error(
+          initData?.error || 'Could not create a standalone Paystack link right now.',
+        );
+      }
+
+      setHostedPayUrl(initData.authorizationUrl);
+      setHostedTrackingId(order.trackingId);
+      showToast('Full Paystack page is ready. Tap below to open it.');
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to prepare the standalone Paystack page right now.',
+      );
+    } finally {
+      setInitializingHosted(false);
+    }
+  };
+
+  const copyTextSafely = async (
+    value: string,
+    field: 'account' | 'amount' | 'link',
+    successMessage: string,
+    fallbackElementId?: string,
+  ) => {
+    let copied = false;
+
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(value);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+
+    if (!copied) {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = value;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.top = '0';
+        textarea.style.left = '0';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.focus();
+        textarea.select();
+        textarea.setSelectionRange(0, value.length);
+        copied = document.execCommand('copy');
+        document.body.removeChild(textarea);
+      } catch {
+        copied = false;
+      }
+    }
+
+    if (copied) {
+      setCopiedField(field);
+      showToast(successMessage);
+      window.setTimeout(() => {
+        setCopiedField((current) => (current === field ? null : current));
+      }, 2500);
+      return;
+    }
+
+    // Last-resort selection fallback so the user can always tap their phone's native Copy menu
+    if (fallbackElementId) {
+      const target = document.getElementById(fallbackElementId);
+      if (target && window.getSelection) {
+        const range = document.createRange();
+        range.selectNodeContents(target);
+        const selection = window.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+      }
+    }
+    showToast('Selected — tap Copy on your device menu.', 'info');
+  };
+
+  const handleGenerateBankTransfer = async () => {
+    if (!validateForm(true)) return;
+    if (usingPlaceholderKey) {
+      setError('Online payment is temporarily unavailable. Please select Order via WhatsApp to complete your order.');
+      return;
+    }
+
+    setGeneratingTransfer(true);
+    setError('');
+    setCancelNotice('');
+    setTransferStatusNote('');
+    setTransferDetails(null);
+
+    try {
+      const orderRes = await fetch('/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: customerName.trim(),
+          customerEmail: customerEmail.trim(),
+          customerPhone: customerPhone.trim(),
+          deliveryMethod,
+          deliveryAddress: deliveryAddress.trim(),
+          giftNote: giftNote.trim(),
+          paymentMethod: 'paystack',
+          items: cart.map((item) => ({
+            productId: item.productId,
+            quantity: item.quantity,
+          })),
+        }),
+      });
+      const orderData = await orderRes.json().catch(() => null);
+      if (!orderRes.ok || !orderData?.order) {
+        throw new Error(orderData?.error || 'Could not create your order right now.');
+      }
+
+      const order = orderData.order as OrderRecord;
+
+      const transferRes = await fetch('/api/orders/bank-transfer', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trackingId: order.trackingId }),
+      });
+      const transferData = (await transferRes.json().catch(() => null)) as {
+        accountNumber?: string;
+        accountName?: string;
+        bankName?: string;
+        amountNgn?: number;
+        reference?: string;
+        trackingId?: string;
+        expiresAt?: string;
+        displayText?: string;
+        error?: string;
+      } | null;
+
+      if (!transferRes.ok || !transferData?.accountNumber || !transferData?.bankName) {
+        throw new Error(
+          transferData?.error ||
+            'Could not generate a Paystack transfer account right now. Please try Card/USSD or WhatsApp.',
+        );
+      }
+
+      setTransferDetails({
+        accountNumber: transferData.accountNumber,
+        accountName: transferData.accountName || 'Paystack Virtual Account',
+        bankName: transferData.bankName,
+        amountNgn: Number(transferData.amountNgn ?? order.totalNgn),
+        reference: transferData.reference || order.paymentReference,
+        trackingId: transferData.trackingId || order.trackingId,
+        expiresAt: transferData.expiresAt || '',
+        displayText:
+          transferData.displayText ||
+          'Transfer the exact amount to the account number below before it expires.',
+        order,
+      });
+      showToast('Account number ready! Tap Copy to paste it into your bank app.');
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to generate a bank transfer account right now.',
+      );
+    } finally {
+      setGeneratingTransfer(false);
+    }
+  };
+
+  const handleCheckBankTransfer = async () => {
+    if (!transferDetails) return;
+    setCheckingTransfer(true);
+    setTransferStatusNote('');
+    setError('');
+
+    try {
+      const res = await fetch('/api/orders/verify-paystack', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          trackingId: transferDetails.trackingId,
+          reference: transferDetails.reference,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+
+      if (res.ok && data?.verified && data?.order) {
+        setReceipt(data.order as OrderRecord);
+        setPaystackResult({
+          reference: transferDetails.reference,
+          verified: true,
+          pendingVerification: false,
+        });
+        setTransferDetails(null);
+        clearCart();
+        showToast(`Payment confirmed! Order ${transferDetails.trackingId}`);
+        return;
+      }
+
+      if (res.ok && data?.awaitingTransfer) {
+        setTransferStatusNote(
+          data.message ||
+            'Transfer not detected yet. If you just sent it, give your bank a few seconds and check again.',
+        );
+        return;
+      }
+
+      setTransferStatusNote(
+        data?.error ||
+          'Still waiting for bank confirmation. Please wait a moment and tap Check Again.',
+      );
+    } catch {
+      setTransferStatusNote('Network error checking transfer status. Please tap Check Again.');
+    } finally {
+      setCheckingTransfer(false);
+    }
+  };
+
   const handleCheckoutSubmit = () => {
-    if (paymentChoice === 'paystack') {
+    if (paymentChoice === 'bank_transfer') {
+      void handleGenerateBankTransfer();
+    } else if (paymentChoice === 'paystack') {
       void handlePaystackPayment();
     } else {
       void handleWhatsAppOrder();
@@ -400,6 +836,22 @@ export function CheckoutPage() {
           >
             Continue Shopping
           </Link>
+        </div>
+      </div>
+    );
+  }
+
+  if (verifyingReturn) {
+    return (
+      <div className="mx-auto max-w-[600px] px-4 py-16 text-center">
+        <div className="rounded-lg bg-white p-8 shadow-sm space-y-3">
+          <CreditCard className="mx-auto h-10 w-10 text-[#F68B1E]" />
+          <h1 className="font-display text-xl font-bold text-[#282828]">
+            Confirming Your Paystack Payment...
+          </h1>
+          <p className="text-sm text-neutral-500">
+            Please hold on while we verify your transaction and prepare your receipt.
+          </p>
         </div>
       </div>
     );
@@ -562,9 +1014,38 @@ export function CheckoutPage() {
             <h2 className="font-display text-base font-bold text-[#282828]">
               4. Choose Payment Method
             </h2>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <label
-                className={`flex items-start gap-3 rounded-lg border p-4 cursor-pointer transition-colors ${
+                className={`flex items-start gap-2.5 rounded-lg border p-3.5 cursor-pointer transition-colors ${
+                  paymentChoice === 'bank_transfer'
+                    ? 'border-[#F68B1E] bg-orange-50/60'
+                    : 'border-neutral-200 hover:border-neutral-300'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="checkoutPaymentMethod"
+                  checked={paymentChoice === 'bank_transfer'}
+                  onChange={() => {
+                    setPaymentChoice('bank_transfer');
+                    setError('');
+                    setCancelNotice('');
+                  }}
+                  className="mt-1 accent-[#F68B1E]"
+                />
+                <div className="min-w-0">
+                  <p className="flex items-center gap-1.5 text-sm font-bold text-[#282828]">
+                    <Landmark className="h-4 w-4 text-[#F68B1E] shrink-0" />
+                    <span>Bank Transfer (Copy)</span>
+                  </p>
+                  <p className="mt-0.5 text-xs text-neutral-500">
+                    Shows your Paystack account number here with a working Copy button.
+                  </p>
+                </div>
+              </label>
+
+              <label
+                className={`flex items-start gap-2.5 rounded-lg border p-3.5 cursor-pointer transition-colors ${
                   paymentChoice === 'paystack'
                     ? 'border-[#F68B1E] bg-orange-50/60'
                     : 'border-neutral-200 hover:border-neutral-300'
@@ -584,16 +1065,16 @@ export function CheckoutPage() {
                 <div className="min-w-0">
                   <p className="flex items-center gap-1.5 text-sm font-bold text-[#282828]">
                     <CreditCard className="h-4 w-4 text-[#F68B1E] shrink-0" />
-                    <span>Pay Online (Paystack)</span>
+                    <span>Card / USSD</span>
                   </p>
                   <p className="mt-0.5 text-xs text-neutral-500">
-                    Debit card, bank transfer, or USSD with instant confirmation.
+                    Pay via Paystack debit card, USSD, or full checkout page.
                   </p>
                 </div>
               </label>
 
               <label
-                className={`flex items-start gap-3 rounded-lg border p-4 cursor-pointer transition-colors ${
+                className={`flex items-start gap-2.5 rounded-lg border p-3.5 cursor-pointer transition-colors ${
                   paymentChoice === 'whatsapp_transfer'
                     ? 'border-[#F68B1E] bg-orange-50/60'
                     : 'border-neutral-200 hover:border-neutral-300'
@@ -613,10 +1094,10 @@ export function CheckoutPage() {
                 <div className="min-w-0">
                   <p className="flex items-center gap-1.5 text-sm font-bold text-[#282828]">
                     <MessageCircle className="h-4 w-4 text-emerald-700 shrink-0" />
-                    <span>Order via WhatsApp</span>
+                    <span>WhatsApp Order</span>
                   </p>
                   <p className="mt-0.5 text-xs text-neutral-500">
-                    Send your pre-filled cart on WhatsApp &amp; pay by bank transfer.
+                    Send cart on WhatsApp &amp; get direct bakery bank details.
                   </p>
                 </div>
               </label>
@@ -669,7 +1150,23 @@ export function CheckoutPage() {
           {/* Payment Method Selector */}
           <div className="space-y-2.5 border-t border-neutral-100 pt-4">
             <p className="text-xs font-semibold text-neutral-700">Payment Method</p>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setPaymentChoice('bank_transfer');
+                  setError('');
+                  setCancelNotice('');
+                }}
+                className={`flex items-center gap-1.5 rounded-md border px-2.5 py-2 text-left text-[11px] font-semibold transition-colors cursor-pointer ${
+                  paymentChoice === 'bank_transfer'
+                    ? 'border-[#F68B1E] bg-orange-50/70 text-[#282828]'
+                    : 'border-neutral-200 bg-white text-neutral-600 hover:border-neutral-300'
+                }`}
+              >
+                <Landmark className="h-3.5 w-3.5 shrink-0 text-[#F68B1E]" />
+                <span>Transfer</span>
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -677,14 +1174,14 @@ export function CheckoutPage() {
                   setError('');
                   setCancelNotice('');
                 }}
-                className={`flex items-center gap-2 rounded-md border px-3 py-2.5 text-left text-xs font-semibold transition-colors cursor-pointer ${
+                className={`flex items-center gap-1.5 rounded-md border px-2.5 py-2 text-left text-[11px] font-semibold transition-colors cursor-pointer ${
                   paymentChoice === 'paystack'
                     ? 'border-[#F68B1E] bg-orange-50/70 text-[#282828]'
                     : 'border-neutral-200 bg-white text-neutral-600 hover:border-neutral-300'
                 }`}
               >
-                <CreditCard className="h-4 w-4 shrink-0 text-[#F68B1E]" />
-                <span>Pay Online (Paystack)</span>
+                <CreditCard className="h-3.5 w-3.5 shrink-0 text-[#F68B1E]" />
+                <span>Card/USSD</span>
               </button>
               <button
                 type="button"
@@ -693,25 +1190,25 @@ export function CheckoutPage() {
                   setError('');
                   setCancelNotice('');
                 }}
-                className={`flex items-center gap-2 rounded-md border px-3 py-2.5 text-left text-xs font-semibold transition-colors cursor-pointer ${
+                className={`flex items-center gap-1.5 rounded-md border px-2.5 py-2 text-left text-[11px] font-semibold transition-colors cursor-pointer ${
                   paymentChoice === 'whatsapp_transfer'
                     ? 'border-[#F68B1E] bg-orange-50/70 text-[#282828]'
                     : 'border-neutral-200 bg-white text-neutral-600 hover:border-neutral-300'
                 }`}
               >
-                <MessageCircle className="h-4 w-4 shrink-0 text-emerald-700" />
-                <span>Order via WhatsApp</span>
+                <MessageCircle className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+                <span>WhatsApp</span>
               </button>
             </div>
           </div>
 
-          {usingPlaceholderKey && paymentChoice === 'paystack' && (
+          {usingPlaceholderKey && paymentChoice !== 'whatsapp_transfer' && (
             <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
               <AlertCircle className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
               <span>
                 Live Paystack keys are not configured yet in this environment. Set{' '}
                 <span className="font-mono">VITE_PAYSTACK_PUBLIC_KEY</span> and{' '}
-                <span className="font-mono">PAYSTACK_SECRET_KEY</span> in Settings → Secrets, or use Order via WhatsApp.
+                <span className="font-mono">PAYSTACK_SECRET_KEY</span> in Settings → Secrets, or use WhatsApp.
               </span>
             </div>
           )}
@@ -729,35 +1226,249 @@ export function CheckoutPage() {
             </div>
           )}
 
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={handleCheckoutSubmit}
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-md bg-[#F68B1E] px-5 text-xs font-semibold tracking-wide text-white shadow-sm hover:bg-[#E0760C] disabled:opacity-60 transition-colors cursor-pointer"
-          >
-            {paymentChoice === 'paystack' ? (
-              <>
-                <CreditCard className="h-4 w-4 shrink-0" />
+          {/* Native Copyable Bank Transfer Account Card */}
+          {paymentChoice === 'bank_transfer' && transferDetails ? (
+            <div className="rounded-lg border-2 border-[#F68B1E]/50 bg-orange-50/50 p-4 space-y-3.5">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="text-xs font-bold text-[#282828]">
+                    Transfer to this Account
+                  </p>
+                  <p className="text-[11px] text-neutral-600">
+                    Order <span className="font-mono font-semibold">{transferDetails.trackingId}</span>
+                  </p>
+                </div>
+                {transferCountdown && (
+                  <span className="inline-flex items-center gap-1 rounded bg-white px-2 py-1 text-[11px] font-mono font-semibold text-neutral-700 border border-neutral-200">
+                    <Clock className="h-3 w-3 text-[#F68B1E]" />
+                    {transferCountdown}
+                  </span>
+                )}
+              </div>
+
+              <div className="rounded-md bg-white border border-neutral-200 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="text-neutral-500">Bank Name</span>
+                  <span className="font-bold text-[#282828] text-right">
+                    {transferDetails.bankName}
+                  </span>
+                </div>
+
+                <div className="border-t border-neutral-100 pt-2.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-neutral-500">
+                      Account Number
+                    </p>
+                    <p
+                      id="paystack-transfer-acct-num"
+                      className="font-mono text-xl font-extrabold tracking-wider text-[#282828] tabular-nums select-all"
+                    >
+                      {transferDetails.accountNumber}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void copyTextSafely(
+                        transferDetails.accountNumber,
+                        'account',
+                        'Account number copied! Paste it into your bank app.',
+                        'paystack-transfer-acct-num',
+                      )
+                    }
+                    className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md px-3 text-xs font-bold transition-colors cursor-pointer ${
+                      copiedField === 'account'
+                        ? 'bg-emerald-700 text-white'
+                        : 'bg-[#F68B1E] text-white hover:bg-[#E0760C]'
+                    }`}
+                  >
+                    {copiedField === 'account' ? (
+                      <>
+                        <Check className="h-3.5 w-3.5" />
+                        <span>COPIED</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>COPY</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                <div className="border-t border-neutral-100 pt-2 flex items-center justify-between gap-2 text-xs">
+                  <span className="text-neutral-500">Account Name</span>
+                  <span className="font-semibold text-[#282828] text-right truncate">
+                    {transferDetails.accountName}
+                  </span>
+                </div>
+
+                <div className="border-t border-neutral-100 pt-2 flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-neutral-500">
+                      Exact Amount
+                    </p>
+                    <p
+                      id="paystack-transfer-amount"
+                      className="font-display text-base font-bold text-[#F68B1E] tabular-nums select-all"
+                    >
+                      {formatNaira(transferDetails.amountNgn)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void copyTextSafely(
+                        String(Math.round(transferDetails.amountNgn)),
+                        'amount',
+                        'Exact amount copied!',
+                        'paystack-transfer-amount',
+                      )
+                    }
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded border border-neutral-300 bg-neutral-50 px-2.5 text-[11px] font-semibold text-[#282828] hover:bg-neutral-100 cursor-pointer"
+                  >
+                    {copiedField === 'amount' ? (
+                      <>
+                        <Check className="h-3 w-3 text-emerald-700" />
+                        <span>Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3 text-neutral-600" />
+                        <span>Copy Amount</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {transferStatusNote && (
+                <p className="rounded bg-amber-50 border border-amber-200 px-2.5 py-2 text-[11px] text-amber-900">
+                  {transferStatusNote}
+                </p>
+              )}
+
+              <button
+                type="button"
+                disabled={checkingTransfer}
+                onClick={() => void handleCheckBankTransfer()}
+                className="flex h-11 w-full items-center justify-center gap-2 rounded-md bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${checkingTransfer ? 'animate-spin' : ''}`} />
                 <span>
-                  {submitting ? 'OPENING PAYSTACK...' : `PAY NOW • ${formatNaira(totalNgn)}`}
+                  {checkingTransfer
+                    ? 'CHECKING WITH PAYSTACK...'
+                    : 'I HAVE SENT THE TRANSFER'}
                 </span>
-              </>
-            ) : (
-              <>
-                <MessageCircle className="h-4 w-4 shrink-0" />
-                <span>
-                  {submitting ? 'PREPARING YOUR ORDER...' : 'ORDER VIA WHATSAPP'}
-                </span>
-              </>
-            )}
-          </button>
+              </button>
+
+              <p className="text-[10px] text-center text-neutral-600">
+                We automatically check every few seconds once you tap Copy. Tap again if you need a fresh account after expiry.
+              </p>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={submitting || initializingHosted || generatingTransfer}
+              onClick={handleCheckoutSubmit}
+              className="flex h-12 w-full items-center justify-center gap-2 rounded-md bg-[#F68B1E] px-5 text-xs font-semibold tracking-wide text-white shadow-sm hover:bg-[#E0760C] disabled:opacity-60 transition-colors cursor-pointer"
+            >
+              {paymentChoice === 'bank_transfer' ? (
+                <>
+                  <Landmark className="h-4 w-4 shrink-0" />
+                  <span>
+                    {generatingTransfer
+                      ? 'GENERATING ACCOUNT NUMBER...'
+                      : `GET TRANSFER ACCOUNT • ${formatNaira(totalNgn)}`}
+                  </span>
+                </>
+              ) : paymentChoice === 'paystack' ? (
+                <>
+                  <CreditCard className="h-4 w-4 shrink-0" />
+                  <span>
+                    {submitting ? 'OPENING PAYSTACK...' : `PAY NOW • ${formatNaira(totalNgn)}`}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <MessageCircle className="h-4 w-4 shrink-0" />
+                  <span>
+                    {submitting ? 'PREPARING YOUR ORDER...' : 'ORDER VIA WHATSAPP'}
+                  </span>
+                </>
+              )}
+            </button>
+          )}
+
+          {paymentChoice === 'paystack' && (
+            <div className="space-y-2.5">
+              {!hostedPayUrl ? (
+                <button
+                  type="button"
+                  disabled={submitting || initializingHosted}
+                  onClick={() => void handleHostedPaystack()}
+                  className="flex h-10 w-full items-center justify-center gap-2 rounded-md border border-neutral-300 bg-white px-4 text-xs font-semibold text-[#282828] hover:bg-neutral-50 disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[#F68B1E]" />
+                  <span>
+                    {initializingHosted
+                      ? 'PREPARING FULL PAYSTACK PAGE...'
+                      : 'Open Full Paystack Page'}
+                  </span>
+                </button>
+              ) : (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/80 p-3.5 space-y-2.5">
+                  <div className="space-y-0.5">
+                    <p className="text-xs font-bold text-emerald-950">
+                      Standalone Paystack page ready ({hostedTrackingId})
+                    </p>
+                    <p className="text-[11px] text-emerald-900">
+                      Opens Paystack in its own tab outside this page.
+                    </p>
+                  </div>
+                  <a
+                    href={hostedPayUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex h-10 w-full items-center justify-center gap-2 rounded-md bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-800 transition-colors"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                    <span>OPEN PAYSTACK PAYMENT PAGE</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void copyTextSafely(
+                        hostedPayUrl,
+                        'link',
+                        'Payment link copied! Paste it into your browser to pay.',
+                      )
+                    }
+                    className="flex h-9 w-full items-center justify-center gap-1.5 rounded-md border border-emerald-300 bg-white px-3 text-[11px] font-semibold text-emerald-900 hover:bg-emerald-50 transition-colors cursor-pointer"
+                  >
+                    {copiedField === 'link' ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+                        <span>Payment Link Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+                        <span>Copy Payment Link</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           <p className="flex items-center justify-center gap-1.5 text-[11px] text-center text-neutral-500">
-            {paymentChoice === 'paystack' ? (
+            {paymentChoice !== 'whatsapp_transfer' ? (
               <>
                 <ShieldCheck className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
                 <span>
-                  Secured by Paystack Inline (NGN). Charged {formatNaira(totalNgn)} ({nairaToKobo(totalNgn).toLocaleString()} Kobo).
+                  Secured by Paystack (NGN). Charged {formatNaira(totalNgn)} ({nairaToKobo(totalNgn).toLocaleString()} Kobo).
                 </span>
               </>
             ) : (

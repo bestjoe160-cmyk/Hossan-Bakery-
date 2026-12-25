@@ -720,6 +720,329 @@ app.post('/api/orders', async (req: Request, res: Response) => {
   }
 });
 
+const initializePaystackSchema = z.object({
+  trackingId: z.string().trim().min(4).max(32),
+});
+
+function buildSafeCallbackOrigin(req: Request): string | null {
+  const configuredAppUrl = (process.env['APP_URL'] || '').trim().replace(/\/+$/, '');
+  if (configuredAppUrl) {
+    try {
+      const u = new URL(configuredAppUrl);
+      if (u.protocol === 'https:' || u.protocol === 'http:') {
+        return u.origin;
+      }
+    } catch {
+      // Fall through to request header check
+    }
+  }
+
+  const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const proto = rawProto === 'http' ? 'http' : 'https';
+  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim();
+
+  if (!rawHost || !/^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(rawHost)) {
+    return null;
+  }
+  return `${proto}://${rawHost}`;
+}
+
+function isTrustedPaystackUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'checkout.paystack.com' ||
+      host.endsWith('.paystack.com') ||
+      host === 'paystack.co' ||
+      host.endsWith('.paystack.co')
+    );
+  } catch {
+    return false;
+  }
+}
+
+app.post('/api/orders/initialize-paystack', async (req: Request, res: Response) => {
+  const parsed = initializePaystackSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Missing or invalid order ID.' });
+    return;
+  }
+
+  const secretKey = (
+    process.env['PAYSTACK_SECRET_KEY'] ||
+    process.env['PAYSTACK_SECRET'] ||
+    ''
+  )
+    .trim()
+    .replace(/^['"]|['"]$/g, '');
+
+  if (!secretKey) {
+    res.status(503).json({
+      error: 'Online payment initialization is not configured on the server yet.',
+    });
+    return;
+  }
+
+  const cleanTrackingId = parsed.data.trackingId.toUpperCase();
+
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    let orderRecord: ReturnType<typeof serializeOrder> | null = null;
+
+    if (sbAdmin) {
+      const { data: sbOrder, error } = await sbAdmin
+        .from('orders')
+        .select('*')
+        .eq('tracking_id', cleanTrackingId)
+        .maybeSingle();
+      if (!error && sbOrder) {
+        orderRecord = serializeSupabaseOrder(sbOrder as SupabaseOrderRow);
+      }
+    }
+
+    if (!orderRecord) {
+      const [dbOrder] = await db
+        .select()
+        .from(orders)
+        .where(eq(orders.trackingId, cleanTrackingId))
+        .limit(1);
+      if (dbOrder) {
+        orderRecord = serializeOrder(dbOrder);
+      }
+    }
+
+    if (!orderRecord) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+
+    if (orderRecord.paymentStatus === 'Paid') {
+      res.status(400).json({ error: 'This order has already been paid.' });
+      return;
+    }
+
+    if (!orderRecord.paymentReference) {
+      res.status(400).json({ error: 'This order does not have a Paystack reference.' });
+      return;
+    }
+
+    if (!orderRecord.customerEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(orderRecord.customerEmail)) {
+      res.status(400).json({ error: 'A valid customer email is required for Paystack checkout.' });
+      return;
+    }
+
+    const origin = buildSafeCallbackOrigin(req);
+    const callbackUrl = origin
+      ? `${origin}/checkout?trackingId=${encodeURIComponent(orderRecord.trackingId)}&reference=${encodeURIComponent(orderRecord.paymentReference)}`
+      : undefined;
+
+    const initResp = await fetch('https://api.paystack.co/transaction/initialize', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${secretKey}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        email: orderRecord.customerEmail.trim(),
+        amount: Math.round(orderRecord.totalNgn * 100),
+        currency: 'NGN',
+        reference: orderRecord.paymentReference,
+        ...(callbackUrl ? { callback_url: callbackUrl } : {}),
+        metadata: {
+          tracking_id: orderRecord.trackingId,
+          customer_name: orderRecord.customerName,
+          phone_number: orderRecord.customerPhone,
+        },
+      }),
+    });
+
+    const initJson = (await initResp.json().catch(() => null)) as {
+      status?: boolean;
+      message?: string;
+      data?: {
+        authorization_url?: string;
+        access_code?: string;
+        reference?: string;
+      };
+    } | null;
+
+    const authorizationUrl = initJson?.data?.authorization_url?.trim() || '';
+    if (!initResp.ok || !initJson?.status || !authorizationUrl) {
+      res.status(502).json({
+        error:
+          initJson?.message ||
+          'Could not generate a Paystack payment page right now. Please try again.',
+      });
+      return;
+    }
+
+    if (!isTrustedPaystackUrl(authorizationUrl)) {
+      res.status(502).json({
+        error: 'Received an unexpected checkout URL from Paystack. Please try again.',
+      });
+      return;
+    }
+
+    res.json({
+      authorizationUrl,
+      reference: orderRecord.paymentReference,
+      trackingId: orderRecord.trackingId,
+    });
+  } catch (error) {
+    console.error('Paystack initialize failed:', error);
+    res.status(500).json({ error: 'Unable to initialize hosted Paystack payment right now.' });
+  }
+});
+
+app.post('/api/orders/bank-transfer', async (req: Request, res: Response) => {
+  const parsed = initializePaystackSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Missing or invalid order ID.' });
+    return;
+  }
+
+  const secretKey = (
+    process.env['PAYSTACK_SECRET_KEY'] ||
+    process.env['PAYSTACK_SECRET'] ||
+    ''
+  )
+    .trim()
+    .replace(/^['"]|['"]$/g, '');
+
+  if (!secretKey) {
+    res.status(503).json({
+      error: 'Online bank transfer is not configured on the server yet.',
+    });
+    return;
+  }
+
+  const cleanTrackingId = parsed.data.trackingId.toUpperCase();
+
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    let orderRecord: ReturnType<typeof serializeOrder> | null = null;
+
+    if (sbAdmin) {
+      const { data: sbOrder, error } = await sbAdmin
+        .from('orders')
+        .select('*')
+        .eq('tracking_id', cleanTrackingId)
+        .maybeSingle();
+      if (!error && sbOrder) {
+        orderRecord = serializeSupabaseOrder(sbOrder as SupabaseOrderRow);
+      }
+    }
+
+    if (!orderRecord) {
+      const [dbOrder] = await db
+        .select()
+        .from(orders)
+        .where(eq(orders.trackingId, cleanTrackingId))
+        .limit(1);
+      if (dbOrder) {
+        orderRecord = serializeOrder(dbOrder);
+      }
+    }
+
+    if (!orderRecord) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+
+    if (orderRecord.paymentStatus === 'Paid') {
+      res.status(400).json({ error: 'This order has already been paid.' });
+      return;
+    }
+
+    if (!orderRecord.paymentReference) {
+      res.status(400).json({ error: 'This order does not have a Paystack reference.' });
+      return;
+    }
+
+    if (!orderRecord.customerEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(orderRecord.customerEmail)) {
+      res.status(400).json({ error: 'A valid customer email is required to generate a transfer account.' });
+      return;
+    }
+
+    const expiresAtIso = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+
+    const chargeResp = await fetch('https://api.paystack.co/charge', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${secretKey}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        email: orderRecord.customerEmail.trim(),
+        amount: Math.round(orderRecord.totalNgn * 100),
+        currency: 'NGN',
+        reference: orderRecord.paymentReference,
+        bank_transfer: {
+          account_expires_at: expiresAtIso,
+        },
+        metadata: {
+          tracking_id: orderRecord.trackingId,
+          customer_name: orderRecord.customerName,
+          phone_number: orderRecord.customerPhone,
+        },
+      }),
+    });
+
+    const chargeJson = (await chargeResp.json().catch(() => null)) as {
+      status?: boolean;
+      message?: string;
+      data?: {
+        reference?: string;
+        status?: string;
+        display_text?: string;
+        account_name?: string;
+        account_number?: string;
+        account_expires_at?: string;
+        bank?: { name?: string };
+      };
+    } | null;
+
+    const accountNumber = chargeJson?.data?.account_number?.trim() || '';
+    const bankName = chargeJson?.data?.bank?.name?.trim() || '';
+    const accountName = chargeJson?.data?.account_name?.trim() || 'Paystack Virtual Account';
+
+    if (!chargeResp.ok || !chargeJson?.status || !accountNumber || !bankName) {
+      res.status(502).json({
+        error:
+          chargeJson?.message ||
+          chargeJson?.data?.display_text ||
+          'Paystack could not generate a bank transfer account right now. Please try WhatsApp transfer or card payment.',
+      });
+      return;
+    }
+
+    res.json({
+      accountNumber,
+      accountName,
+      bankName,
+      amountNgn: orderRecord.totalNgn,
+      reference: chargeJson.data?.reference?.trim() || orderRecord.paymentReference,
+      trackingId: orderRecord.trackingId,
+      expiresAt: chargeJson.data?.account_expires_at || expiresAtIso,
+      displayText:
+        chargeJson.data?.display_text ||
+        'Transfer the exact amount to the account below before it expires.',
+    });
+  } catch (error) {
+    console.error('Paystack bank transfer charge failed:', error);
+    res.status(500).json({ error: 'Unable to generate bank transfer account right now.' });
+  }
+});
+
 const verifyPaystackSchema = z.object({
   trackingId: z.string().trim().min(4).max(32),
   reference: z.string().trim().min(4).max(120),
@@ -824,6 +1147,23 @@ app.post('/api/orders/verify-paystack', async (req: Request, res: Response) => {
         verified = true;
         nextPaymentStatus = 'Paid';
         nextTrackingStatus = 'Confirmed';
+      } else if (
+        verifyResp.ok &&
+        verifyJson?.status &&
+        verifyJson.data?.reference === cleanRef &&
+        ['pending', 'pending_bank_transfer', 'ongoing'].includes(
+          String(verifyJson.data?.status || '').toLowerCase(),
+        )
+      ) {
+        res.json({
+          verified: false,
+          awaitingTransfer: true,
+          pendingVerification: true,
+          order: orderRecord,
+          message:
+            'We have not detected your transfer yet. If you just sent it, please wait a few seconds and check again.',
+        });
+        return;
       } else {
         res.status(400).json({
           error:
