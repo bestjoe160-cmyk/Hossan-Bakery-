@@ -37,6 +37,7 @@ interface BankTransferDetails {
   accountNumber: string;
   accountName: string;
   bankName: string;
+  isTestAccount?: boolean;
   amountNgn: number;
   reference: string;
   trackingId: string;
@@ -622,6 +623,7 @@ export function CheckoutPage() {
         accountNumber?: string;
         accountName?: string;
         bankName?: string;
+        isTestAccount?: boolean;
         amountNgn?: number;
         reference?: string;
         trackingId?: string;
@@ -638,9 +640,10 @@ export function CheckoutPage() {
       }
 
       setTransferDetails({
-        accountNumber: transferData.accountNumber,
+        accountNumber: transferData.accountNumber.replace(/\D/g, ''),
         accountName: transferData.accountName || 'Paystack Virtual Account',
         bankName: transferData.bankName,
+        isTestAccount: Boolean(transferData.isTestAccount),
         amountNgn: Number(transferData.amountNgn ?? order.totalNgn),
         reference: transferData.reference || order.paymentReference,
         trackingId: transferData.trackingId || order.trackingId,
@@ -1239,6 +1242,12 @@ export function CheckoutPage() {
                 )}
               </div>
 
+              {transferDetails.isTestAccount && (
+                <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-950">
+                  Test mode account detected ({transferDetails.bankName}) — real bank apps will reject this number. Make sure your server uses your live Paystack secret key (<span className="font-mono">sk_live_...</span>).
+                </div>
+              )}
+
               <div className="rounded-md bg-white border border-neutral-200 p-3 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <span className="text-neutral-500">Bank Name</span>
@@ -1248,7 +1257,7 @@ export function CheckoutPage() {
                 </div>
 
                 <div className="border-t border-neutral-100 pt-2.5 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <p className="text-[10px] font-semibold uppercase tracking-wide text-neutral-500">
                       Account Number
                     </p>
@@ -1261,16 +1270,16 @@ export function CheckoutPage() {
                       value={transferDetails.accountNumber}
                       onFocus={(e) => e.currentTarget.select()}
                       onClick={(e) => e.currentTarget.select()}
-                      className="w-full max-w-[190px] bg-transparent font-mono text-xl font-extrabold tracking-wider text-[#282828] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#F68B1E]/40 rounded px-0.5 cursor-text"
+                      className="w-full bg-transparent font-mono text-lg sm:text-xl font-extrabold tracking-wide text-[#282828] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#F68B1E]/40 rounded px-0.5 cursor-text"
                     />
                   </div>
                   <button
                     type="button"
                     onClick={() =>
                       void copyTextSafely(
-                        transferDetails.accountNumber,
+                        transferDetails.accountNumber.replace(/\D/g, ''),
                         'account',
-                        'Account number copied! Paste it into your bank app.',
+                        '10-digit account number copied! Select the exact bank name in your app.',
                         'paystack-transfer-acct-num',
                       )
                     }
@@ -1293,6 +1302,10 @@ export function CheckoutPage() {
                     )}
                   </button>
                 </div>
+
+                <p className="rounded bg-neutral-50 border border-neutral-100 px-2.5 py-1.5 text-[11px] text-neutral-600">
+                  In your bank app, select <strong>{transferDetails.bankName}</strong> exactly (not a similarly named bank). This temporary account expires automatically after the timer ends.
+                </p>
 
                 <div className="border-t border-neutral-100 pt-2 flex items-center justify-between gap-2 text-xs">
                   <span className="text-neutral-500">Account Name</span>

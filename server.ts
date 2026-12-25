@@ -1011,16 +1011,20 @@ app.post('/api/orders/bank-transfer', async (req: Request, res: Response) => {
       };
     } | null;
 
-    const accountNumber = chargeJson?.data?.account_number?.trim() || '';
-    const bankName = chargeJson?.data?.bank?.name?.trim() || '';
-    const accountName = chargeJson?.data?.account_name?.trim() || 'Paystack Virtual Account';
+    const rawAccountNumber = String(chargeJson?.data?.account_number ?? '').trim();
+    const accountNumber = rawAccountNumber.replace(/\D/g, '');
+    const bankName = String(chargeJson?.data?.bank?.name ?? '').trim();
+    const accountName =
+      String(chargeJson?.data?.account_name ?? '').trim() || 'Paystack Virtual Account';
+    const isTestAccount =
+      secretKey.startsWith('sk_test_') || bankName.toLowerCase().includes('test');
 
-    if (!chargeResp.ok || !chargeJson?.status || !accountNumber || !bankName) {
+    if (!chargeResp.ok || !chargeJson?.status || accountNumber.length !== 10 || !bankName) {
       res.status(502).json({
         error:
           chargeJson?.message ||
           chargeJson?.data?.display_text ||
-          'Paystack could not generate a bank transfer account right now. Please try WhatsApp transfer or card payment.',
+          'Paystack could not generate a valid 10-digit bank transfer account right now. Please try Card/USSD or WhatsApp transfer.',
       });
       return;
     }
@@ -1029,6 +1033,7 @@ app.post('/api/orders/bank-transfer', async (req: Request, res: Response) => {
       accountNumber,
       accountName,
       bankName,
+      isTestAccount,
       amountNgn: orderRecord.totalNgn,
       reference: chargeJson.data?.reference?.trim() || orderRecord.paymentReference,
       trackingId: orderRecord.trackingId,
