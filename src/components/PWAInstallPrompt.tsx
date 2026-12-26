@@ -14,7 +14,7 @@ export function PWAInstallPrompt() {
 
   return (
     <>
-      <div className="no-print fixed bottom-22 left-3 right-3 sm:bottom-5 sm:left-5 sm:right-auto z-40 sm:max-w-sm rounded-xl border border-neutral-200 bg-white/95 p-3 shadow-lg backdrop-blur-sm">
+      <div className="no-print fixed bottom-22 left-3 right-3 sm:left-4 sm:right-auto sm:max-w-sm lg:bottom-5 lg:left-5 z-40 rounded-xl border border-neutral-200 bg-white/95 p-3 shadow-lg backdrop-blur-sm">
         <div className="flex items-center gap-3">
           <img
             src="/pwa-192x192.png"

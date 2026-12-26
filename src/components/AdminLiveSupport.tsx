@@ -343,7 +343,7 @@ export function AdminLiveSupport({
       )}
 
       {/* Split-Screen Responsive Inbox */}
-      <div className="grid grid-cols-1 md:grid-cols-[320px_1fr] min-h-[520px] max-h-[680px]">
+      <div className="grid grid-cols-1 md:grid-cols-[270px_1fr] lg:grid-cols-[320px_1fr] min-h-[460px] h-[min(680px,calc(100dvh-14rem))]">
         {/* Left Pane: Conversation List */}
         <div
           className={`flex flex-col border-r border-neutral-100 overflow-hidden ${
@@ -595,7 +595,7 @@ export function AdminLiveSupport({
                   }}
                   placeholder={`Reply to ${activeSession.customerName}...`}
                   aria-label="Reply to customer"
-                  className="max-h-28 min-h-[38px] flex-1 resize-none rounded-lg border border-neutral-300 px-3 py-2 text-xs text-[#282828] placeholder:text-neutral-400 focus:border-[#F68B1E] focus:outline-none focus:ring-2 focus:ring-[#F68B1E]/25"
+                  className="max-h-28 min-h-[40px] sm:min-h-[38px] flex-1 resize-none rounded-lg border border-neutral-300 px-3 py-2 text-sm sm:text-xs text-[#282828] placeholder:text-neutral-400 focus:border-[#F68B1E] focus:outline-none focus:ring-2 focus:ring-[#F68B1E]/25"
                 />
                 <button
                   type="submit"

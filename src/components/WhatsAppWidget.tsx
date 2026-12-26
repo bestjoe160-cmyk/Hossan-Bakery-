@@ -379,24 +379,24 @@ export function WhatsAppWidget() {
   );
 
   return (
-    <div className="no-print fixed bottom-5 right-5 z-40 flex flex-col items-end gap-3">
+    <div className="no-print fixed bottom-4 right-4 sm:bottom-5 sm:right-5 z-40 flex flex-col items-end gap-3">
       {open && (
         <div
           role="dialog"
           aria-modal="false"
           aria-label="Hosanna Live Support Chat"
-          className="flex w-[calc(100vw-2.5rem)] max-w-[360px] max-h-[min(560px,calc(100vh-7rem))] flex-col overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-2xl"
+          className="flex w-[calc(100vw-2rem)] sm:w-[360px] max-h-[min(560px,calc(100dvh-6rem))] sm:max-h-[min(580px,calc(100dvh-7rem))] flex-col overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-2xl"
         >
           {/* Chat Header */}
-          <div className="flex items-center justify-between gap-2 bg-[#128C7E] px-4 py-3 text-white shrink-0">
+          <div className="flex items-center justify-between gap-2 bg-[#F68B1E] px-4 py-3 text-white shrink-0">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <span className="inline-block h-2 w-2 rounded-full bg-emerald-300 shrink-0" />
+                <span className="inline-block h-2 w-2 rounded-full bg-white shrink-0" />
                 <p className="font-display text-sm font-bold leading-tight truncate">
                   Hosanna Live Support
                 </p>
               </div>
-              <p className="text-[11px] text-emerald-100 truncate">
+              <p className="text-[11px] text-orange-50 truncate">
                 {session
                   ? session.status === 'resolved'
                     ? 'Conversation marked resolved · reply to reopen'
@@ -411,7 +411,7 @@ export function WhatsAppWidget() {
                   onClick={handleResetChat}
                   title="Start a new chat"
                   aria-label="Start a new chat"
-                  className="rounded-full p-1.5 text-white/90 hover:bg-white/15 transition-colors cursor-pointer"
+                  className="rounded-full p-1.5 text-white/95 hover:bg-white/20 transition-colors cursor-pointer"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                 </button>
@@ -420,7 +420,7 @@ export function WhatsAppWidget() {
                 type="button"
                 onClick={() => setOpen(false)}
                 aria-label="Close live chat"
-                className="rounded-full p-1.5 text-white/90 hover:bg-white/15 transition-colors cursor-pointer"
+                className="rounded-full p-1.5 text-white/95 hover:bg-white/20 transition-colors cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -457,7 +457,7 @@ export function WhatsAppWidget() {
                       value={customerName}
                       onChange={(e) => setCustomerName(e.target.value)}
                       placeholder="e.g. Chidinma Okafor"
-                      className="h-9 w-full rounded-lg border border-neutral-300 px-3 text-xs text-[#282828] placeholder:text-neutral-400 focus:border-[#128C7E] focus:outline-none focus:ring-2 focus:ring-[#128C7E]/20"
+                      className="h-10 sm:h-9 w-full rounded-lg border border-neutral-300 px-3 text-sm sm:text-xs text-[#282828] placeholder:text-neutral-400 focus:border-[#F68B1E] focus:outline-none focus:ring-2 focus:ring-[#F68B1E]/25"
                     />
                   </label>
 
@@ -471,7 +471,7 @@ export function WhatsAppWidget() {
                       value={customerPhone}
                       onChange={(e) => setCustomerPhone(e.target.value)}
                       placeholder="e.g. 0803 123 4567"
-                      className="h-9 w-full rounded-lg border border-neutral-300 px-3 text-xs text-[#282828] placeholder:text-neutral-400 focus:border-[#128C7E] focus:outline-none focus:ring-2 focus:ring-[#128C7E]/20"
+                      className="h-10 sm:h-9 w-full rounded-lg border border-neutral-300 px-3 text-sm sm:text-xs text-[#282828] placeholder:text-neutral-400 focus:border-[#F68B1E] focus:outline-none focus:ring-2 focus:ring-[#F68B1E]/25"
                     />
                   </label>
 
@@ -485,14 +485,14 @@ export function WhatsAppWidget() {
                       value={firstMessage}
                       onChange={(e) => setFirstMessage(e.target.value)}
                       placeholder="How can we help today?"
-                      className="w-full resize-none rounded-lg border border-neutral-300 px-3 py-2 text-xs text-[#282828] placeholder:text-neutral-400 focus:border-[#128C7E] focus:outline-none focus:ring-2 focus:ring-[#128C7E]/20"
+                      className="w-full resize-none rounded-lg border border-neutral-300 px-3 py-2 text-sm sm:text-xs text-[#282828] placeholder:text-neutral-400 focus:border-[#F68B1E] focus:outline-none focus:ring-2 focus:ring-[#F68B1E]/25"
                     />
                   </label>
 
                   <button
                     type="submit"
                     disabled={starting || loadingSession}
-                    className="inline-flex h-9 w-full items-center justify-center gap-2 rounded-lg bg-[#128C7E] text-xs font-semibold text-white hover:bg-[#0F766E] disabled:opacity-60 transition-colors cursor-pointer"
+                    className="inline-flex h-10 sm:h-9 w-full items-center justify-center gap-2 rounded-lg bg-[#F68B1E] text-xs font-semibold text-white hover:bg-[#E0760C] disabled:opacity-60 transition-colors cursor-pointer"
                   >
                     <MessageCircle className="h-3.5 w-3.5" />
                     <span>{starting ? 'Starting Chat...' : 'Start Live Chat'}</span>
@@ -509,7 +509,7 @@ export function WhatsAppWidget() {
                           type="button"
                           disabled={starting}
                           onClick={(e) => void handleStartChat(e, preset)}
-                          className="rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-left text-[11px] font-medium text-emerald-900 hover:bg-emerald-50 transition-colors cursor-pointer disabled:opacity-50"
+                          className="rounded-lg border border-orange-200 bg-white px-3 py-1.5 text-left text-[11px] font-medium text-[#282828] hover:bg-orange-50 hover:border-[#F68B1E] transition-colors cursor-pointer disabled:opacity-50"
                         >
                           {preset}
                         </button>
@@ -550,7 +550,7 @@ export function WhatsAppWidget() {
                           type="button"
                           disabled={sending}
                           onClick={(e) => void handleSendMessage(e, preset)}
-                          className="rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-left text-[11px] font-medium text-emerald-900 hover:bg-emerald-50 transition-colors cursor-pointer"
+                          className="rounded-lg border border-orange-200 bg-white px-3 py-1.5 text-left text-[11px] font-medium text-[#282828] hover:bg-orange-50 hover:border-[#F68B1E] transition-colors cursor-pointer"
                         >
                           {preset}
                         </button>
@@ -569,12 +569,12 @@ export function WhatsAppWidget() {
                       <div
                         className={`max-w-[82%] rounded-xl px-3 py-2 text-xs leading-relaxed shadow-sm ${
                           isCustomer
-                            ? 'rounded-tr-sm bg-[#DCF8C6] text-[#1F2937]'
+                            ? 'rounded-tr-sm bg-[#FFF0E0] text-[#282828] border border-orange-200/70'
                             : 'rounded-tl-sm bg-white text-[#282828]'
                         }`}
                       >
                         {!isCustomer && (
-                          <p className="mb-0.5 text-[10px] font-bold text-[#128C7E]">
+                          <p className="mb-0.5 text-[10px] font-bold text-[#E0760C]">
                             Hosanna Support
                           </p>
                         )}
@@ -600,7 +600,7 @@ export function WhatsAppWidget() {
                       href={fallbackWhatsAppHref}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-[#25D366] px-3 text-[11px] font-semibold text-white hover:bg-[#1EB958] transition-colors"
+                      className="inline-flex h-9 sm:h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-[#25D366] px-3 text-[11px] font-semibold text-white hover:bg-[#1EB958] transition-colors"
                     >
                       <MessageCircle className="h-3.5 w-3.5" />
                       <span>Continue on WhatsApp</span>
@@ -629,13 +629,13 @@ export function WhatsAppWidget() {
                   onChange={(e) => setDraft(e.target.value)}
                   placeholder="Type your message..."
                   aria-label="Type your live chat message"
-                  className="h-9 flex-1 rounded-lg border border-neutral-300 px-3 text-xs text-[#282828] placeholder:text-neutral-400 focus:border-[#128C7E] focus:outline-none focus:ring-2 focus:ring-[#128C7E]/20"
+                  className="h-10 sm:h-9 flex-1 rounded-lg border border-neutral-300 px-3 text-sm sm:text-xs text-[#282828] placeholder:text-neutral-400 focus:border-[#F68B1E] focus:outline-none focus:ring-2 focus:ring-[#F68B1E]/25"
                 />
                 <button
                   type="submit"
                   disabled={sending || !draft.trim()}
                   aria-label="Send message"
-                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#128C7E] text-white hover:bg-[#0F766E] disabled:opacity-50 transition-colors cursor-pointer"
+                  className="inline-flex h-10 w-10 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-lg bg-[#F68B1E] text-white hover:bg-[#E0760C] disabled:opacity-50 transition-colors cursor-pointer"
                 >
                   <Send className="h-4 w-4" />
                 </button>
@@ -651,7 +651,7 @@ export function WhatsAppWidget() {
           <button
             type="button"
             onClick={() => setOpen(true)}
-            className="hidden sm:inline-flex items-center rounded-full border border-neutral-200 bg-white px-3.5 py-2 text-xs font-semibold text-[#282828] shadow-md hover:border-[#25D366] hover:text-[#128C7E] transition-all duration-200 cursor-pointer whitespace-nowrap"
+            className="hidden sm:inline-flex items-center rounded-full border border-neutral-200 bg-white px-3.5 py-2 text-xs font-semibold text-[#282828] shadow-md hover:border-[#F68B1E] hover:text-[#E0760C] transition-all duration-200 cursor-pointer whitespace-nowrap"
           >
             {unreadReplies > 0 ? `${unreadReplies} New Reply` : 'Live Chat Support'}
           </button>
@@ -662,17 +662,17 @@ export function WhatsAppWidget() {
           onClick={() => setOpen((prev) => !prev)}
           aria-expanded={open}
           aria-label={open ? 'Close live chat' : 'Open live chat support'}
-          className="relative flex h-14 w-14 items-center justify-center rounded-full bg-[#25D366] text-white shadow-lg ring-4 ring-white/80 hover:bg-[#1EB958] hover:scale-105 hover:-translate-y-0.5 active:scale-95 transition-all duration-200 cursor-pointer"
+          className="relative flex h-13 w-13 sm:h-14 sm:w-14 items-center justify-center rounded-full bg-[#F68B1E] text-white shadow-lg ring-4 ring-white/90 hover:bg-[#E0760C] hover:scale-105 hover:-translate-y-0.5 active:scale-95 transition-all duration-200 cursor-pointer"
         >
           {unreadReplies > 0 && !open && (
-            <span className="absolute -right-0.5 -top-0.5 inline-flex min-w-[20px] h-[20px] items-center justify-center rounded-full bg-[#F68B1E] px-1 text-[10px] font-bold text-white ring-2 ring-white tabular-nums">
+            <span className="absolute -right-0.5 -top-0.5 inline-flex min-w-[20px] h-[20px] items-center justify-center rounded-full bg-[#282828] px-1 text-[10px] font-bold text-white ring-2 ring-white tabular-nums">
               {unreadReplies}
             </span>
           )}
           {open ? (
             <X className="h-6 w-6" />
           ) : (
-            <MessageCircle className="h-7 w-7" strokeWidth={2.2} />
+            <MessageCircle className="h-6 w-6 sm:h-7 sm:w-7" strokeWidth={2.2} />
           )}
         </button>
       </div>

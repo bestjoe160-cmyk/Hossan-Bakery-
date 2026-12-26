@@ -1075,12 +1075,12 @@ export function AdminPage() {
             </div>
           ) : (
             <>
-            {/* Mobile Card View */}
-            <div className="divide-y divide-neutral-100 md:hidden">
+            {/* Mobile & Tablet Card View */}
+            <div className="grid grid-cols-1 divide-y divide-neutral-100 md:grid-cols-2 md:divide-y-0 md:gap-4 md:p-4 lg:hidden">
               {visibleOrders.map((ord) => (
                 <div
                   key={ord.id}
-                  className={`space-y-3 p-4 ${ord.archived ? 'bg-neutral-50/60' : 'bg-white'}`}
+                  className={`space-y-3 p-4 md:rounded-lg md:border md:border-neutral-200 ${ord.archived ? 'bg-neutral-50/60' : 'bg-white'}`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div>
@@ -1213,7 +1213,7 @@ export function AdminPage() {
             </div>
 
             {/* Desktop Table View */}
-            <div className="hidden md:block overflow-x-auto">
+            <div className="hidden lg:block overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead className="bg-neutral-50 text-xs font-semibold text-neutral-600 border-b border-neutral-200">
                   <tr>

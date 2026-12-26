@@ -18,6 +18,7 @@ body {
   background-color: #f1f1f2;
   color: #282828;
   font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  overflow-x: clip;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
