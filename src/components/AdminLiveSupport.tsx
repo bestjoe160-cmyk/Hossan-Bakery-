@@ -96,7 +96,7 @@ export function AdminLiveSupport({
   }, [sessions, onTotalUnreadChange]);
 
   const scrollToBottom = useCallback(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth' });
+    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, []);
 
   useEffect(() => {

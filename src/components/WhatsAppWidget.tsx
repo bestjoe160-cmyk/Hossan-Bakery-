@@ -95,7 +95,7 @@ export function WhatsAppWidget() {
   }, [open]);
 
   const scrollToBottom = useCallback(() => {
-    endOfMessagesRef.current?.scrollIntoView({ behavior: 'smooth' });
+    endOfMessagesRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, []);
 
   useEffect(() => {
@@ -658,18 +658,14 @@ export function WhatsAppWidget() {
         )}
 
         <div className="relative flex items-center justify-center">
-          {!open && (
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 rounded-full bg-[#F68B1E]/60 animate-ping"
-            />
-          )}
           <button
             type="button"
             onClick={() => setOpen((prev) => !prev)}
             aria-expanded={open}
             aria-label={open ? 'Close live chat' : 'Open live chat support'}
-            className="relative flex h-13 w-13 sm:h-14 sm:w-14 items-center justify-center rounded-full bg-[#F68B1E] text-white shadow-lg ring-4 ring-white/90 hover:bg-[#E0760C] hover:scale-105 hover:-translate-y-0.5 active:scale-95 transition-all duration-200 cursor-pointer"
+            className={`relative flex h-13 w-13 sm:h-14 sm:w-14 items-center justify-center rounded-full bg-[#F68B1E] text-white shadow-lg ring-4 ring-white/90 hover:bg-[#E0760C] transition-colors duration-200 cursor-pointer ${
+              open ? '' : 'animate-chat-blink'
+            }`}
           >
             {unreadReplies > 0 && !open && (
               <span className="absolute -right-0.5 -top-0.5 inline-flex min-w-[20px] h-[20px] items-center justify-center rounded-full bg-[#282828] px-1 text-[10px] font-bold text-white ring-2 ring-white tabular-nums">
@@ -679,10 +675,7 @@ export function WhatsAppWidget() {
             {open ? (
               <X className="h-6 w-6" />
             ) : (
-              <MessageCircle
-                className="h-6 w-6 sm:h-7 sm:w-7 animate-pulse"
-                strokeWidth={2.2}
-              />
+              <MessageCircle className="h-6 w-6 sm:h-7 sm:w-7" strokeWidth={2.2} />
             )}
           </button>
         </div>

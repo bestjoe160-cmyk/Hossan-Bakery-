@@ -18,9 +18,15 @@ body {
   background-color: #f1f1f2;
   color: #282828;
   font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
-  overflow-x: clip;
+  touch-action: pan-y;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  overflow-x: clip;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
 }
 
 h1,
@@ -54,6 +60,7 @@ h4,
 .hide-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
+  touch-action: pan-x pan-y;
 }
 
 /* Smooth continuous top marquee announcement */
@@ -76,6 +83,23 @@ h4,
 .marquee-container:hover .animate-marquee,
 .marquee-container:focus-within .animate-marquee {
   animation-play-state: paused;
+}
+
+/* Soft glow blink for the floating Live Chat button (no scaling or viewport shift) */
+@keyframes chat-blink {
+  0%,
+  100% {
+    opacity: 1;
+    box-shadow: 0 10px 25px -5px rgba(246, 139, 30, 0.45), 0 0 0 4px rgba(255, 255, 255, 0.9);
+  }
+  50% {
+    opacity: 0.72;
+    box-shadow: 0 10px 25px -5px rgba(246, 139, 30, 0.75), 0 0 0 8px rgba(246, 139, 30, 0.25);
+  }
+}
+
+.animate-chat-blink {
+  animation: chat-blink 1.6s ease-in-out infinite;
 }
 
 /* Dedicated print layout for official receipts */
