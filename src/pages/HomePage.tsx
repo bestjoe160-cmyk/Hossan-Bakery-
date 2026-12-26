@@ -179,6 +179,22 @@ export function HomePage() {
 
   const flashProducts = products.filter((p) => p.isFlashSale).slice(0, 10);
   const topSellingProducts = products.filter((p) => p.featured).slice(0, 12);
+  const categoryOrder: string[] = [
+    ...CATEGORIES,
+    ...Array.from(
+      new Set(
+        products
+          .map((p) => p.category)
+          .filter((cat) => !CATEGORIES.includes(cat as (typeof CATEGORIES)[number])),
+      ),
+    ),
+  ];
+  const productsByCategory = categoryOrder
+    .map((categoryName) => ({
+      name: categoryName,
+      items: products.filter((p) => p.category === categoryName),
+    }))
+    .filter((group) => group.items.length > 0);
   const slide = HERO_SLIDES[activeSlide]!;
 
   return (
@@ -467,6 +483,37 @@ export function HomePage() {
           </div>
         )}
       </section>
+
+      {/* Every Product Category with Add to Cart & Qty Stepper */}
+      {!loading &&
+        productsByCategory.map((group) => (
+          <section key={group.name} className="overflow-hidden rounded-lg bg-white shadow-sm">
+            <div className="flex items-center justify-between border-b border-neutral-100 px-5 py-3.5">
+              <div className="min-w-0">
+                <h2 className="font-display text-base sm:text-lg font-bold text-[#282828] truncate">
+                  {group.name}
+                </h2>
+                <p className="text-xs text-neutral-500 tabular-nums">
+                  {group.items.length} {group.items.length === 1 ? 'item' : 'items'}
+                </p>
+              </div>
+              <Link
+                to={`/shop?category=${encodeURIComponent(group.name)}`}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[#F68B1E] hover:underline whitespace-nowrap shrink-0"
+              >
+                <span>See All</span>
+                <ChevronRight className="h-4 w-4" />
+              </Link>
+            </div>
+            <div className="p-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+                {group.items.map((product) => (
+                  <ProductCard key={product.id} product={product} />
+                ))}
+              </div>
+            </div>
+          </section>
+        ))}
     </div>
   );
 }

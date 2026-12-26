@@ -1,7 +1,8 @@
 import { Link } from 'react-router-dom';
-import { X, Plus, Minus, Trash2, ShoppingBag } from 'lucide-react';
+import { X, Trash2, ShoppingBag } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { ProductImage } from './ProductImage';
+import { QuantityStepper } from './QuantityStepper';
 import { formatNaira } from '../lib/format';
 
 export function CartDrawer() {
@@ -81,42 +82,41 @@ export function CartDrawer() {
                       >
                         {item.name}
                       </Link>
-                      <p className="mt-1 text-sm font-bold text-[#282828] tabular-nums">
-                        {formatNaira(item.priceNgn)}
-                      </p>
-                    </div>
-                    <div className="mt-2 flex items-center justify-between">
-                      <div className="inline-flex items-center rounded border border-neutral-200">
-                        <button
-                          type="button"
-                          onClick={() => updateCartQty(item.productId, item.quantity - 1)}
-                          aria-label={`Decrease quantity of ${item.name}`}
-                          className="h-7 w-7 inline-flex items-center justify-center text-neutral-600 hover:bg-neutral-100 cursor-pointer"
-                        >
-                          <Minus className="h-3.5 w-3.5" />
-                        </button>
-                        <span className="min-w-[28px] text-center text-xs font-semibold tabular-nums">
-                          {item.quantity}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => updateCartQty(item.productId, item.quantity + 1)}
-                          aria-label={`Increase quantity of ${item.name}`}
-                          className="h-7 w-7 inline-flex items-center justify-center text-neutral-600 hover:bg-neutral-100 cursor-pointer"
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                        </button>
+                      <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-2">
+                        <p className="text-sm font-bold text-[#282828] tabular-nums">
+                          {formatNaira(item.priceNgn * item.quantity)}
+                        </p>
+                        <p className="text-[11px] text-neutral-500 tabular-nums">
+                          {formatNaira(item.priceNgn)} each
+                        </p>
                       </div>
+                    </div>
+                    <div className="mt-2.5 flex items-center justify-between gap-2">
+                      <QuantityStepper
+                        value={item.quantity}
+                        onDecrement={() => updateCartQty(item.productId, item.quantity - 1)}
+                        onIncrement={() => updateCartQty(item.productId, item.quantity + 1)}
+                        disableDecrement={item.quantity <= 1}
+                        disableIncrement={
+                          typeof item.maxStock === 'number' && item.quantity >= item.maxStock
+                        }
+                        itemLabel={item.name}
+                      />
 
                       <button
                         type="button"
                         onClick={() => removeFromCart(item.productId)}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-neutral-500 hover:text-red-600 transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded px-2 py-1.5 text-xs font-medium text-neutral-500 hover:bg-red-50 hover:text-red-600 transition-colors cursor-pointer"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                         <span>Remove</span>
                       </button>
                     </div>
+                    {typeof item.maxStock === 'number' && item.quantity >= item.maxStock && (
+                      <p className="mt-1 text-[11px] font-medium text-[#F68B1E]">
+                        Max available stock ({item.maxStock})
+                      </p>
+                    )}
                   </div>
                 </li>
               ))}

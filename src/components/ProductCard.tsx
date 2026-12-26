@@ -1,6 +1,8 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Heart, ShoppingCart } from 'lucide-react';
+import { Heart, ShoppingCart, Check } from 'lucide-react';
 import { ProductImage } from './ProductImage';
+import { QuantityStepper } from './QuantityStepper';
 import { useStore } from '../context/StoreContext';
 import { calcDiscountPercent, formatNaira } from '../lib/format';
 import type { Product } from '../lib/types';
@@ -10,10 +12,33 @@ interface ProductCardProps {
 }
 
 export function ProductCard({ product }: ProductCardProps) {
-  const { addToCart, toggleWishlist, isWishlisted } = useStore();
+  const {
+    cart,
+    addToCart,
+    updateCartQty,
+    setIsCartOpen,
+    toggleWishlist,
+    isWishlisted,
+  } = useStore();
+  const [pendingQty, setPendingQty] = useState(1);
+
   const saved = isWishlisted(product.id);
   const discount = calcDiscountPercent(product.priceNgn, product.comparePriceNgn);
   const label = discount > 0 ? `-${discount}%` : product.badge || null;
+  const cartItem = cart.find((item) => item.productId === product.id);
+  const maxStock =
+    typeof product.stockCount === 'number' && Number.isFinite(product.stockCount)
+      ? product.stockCount <= 0
+        ? 0
+        : Math.min(50, Math.floor(product.stockCount))
+      : 50;
+  const isAvailable = product.inStock && maxStock > 0;
+  const inCartQty = cartItem?.quantity ?? 0;
+  const displayQty = isAvailable
+    ? inCartQty > 0
+      ? inCartQty
+      : Math.min(pendingQty, maxStock)
+    : 0;
 
   return (
     <article className="group flex h-full flex-col overflow-hidden rounded-lg bg-white shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-200">
@@ -55,7 +80,7 @@ export function ProductCard({ product }: ProductCardProps) {
           {product.name}
         </Link>
 
-        <div className="mt-auto pt-3">
+        <div className="mt-auto pt-3 space-y-2.5">
           <div className="flex items-baseline gap-2">
             <span className="text-[15px] font-bold text-[#282828] tabular-nums">
               {formatNaira(product.priceNgn)}
@@ -67,15 +92,54 @@ export function ProductCard({ product }: ProductCardProps) {
             )}
           </div>
 
-          <button
-            type="button"
-            disabled={!product.inStock}
-            onClick={() => addToCart(product, 1)}
-            className="mt-3 flex h-9 w-full items-center justify-center gap-1.5 rounded-md bg-[#F68B1E] px-3 text-xs font-semibold text-white shadow-sm hover:bg-[#E0760C] active:scale-[0.98] disabled:bg-neutral-300 disabled:text-neutral-600 disabled:cursor-not-allowed transition-all cursor-pointer"
-          >
-            <ShoppingCart className="h-3.5 w-3.5" />
-            <span>{product.inStock ? 'ADD TO CART' : 'OUT OF STOCK'}</span>
-          </button>
+          <QuantityStepper
+            fullWidth
+            value={displayQty}
+            onDecrement={() => {
+              if (!isAvailable) return;
+              if (inCartQty > 0) {
+                updateCartQty(product.id, inCartQty - 1, product.stockCount);
+              } else {
+                setPendingQty((q) => Math.max(1, q - 1));
+              }
+            }}
+            onIncrement={() => {
+              if (!isAvailable) return;
+              if (inCartQty > 0) {
+                updateCartQty(product.id, inCartQty + 1, product.stockCount);
+              } else {
+                setPendingQty((q) => Math.min(maxStock, q + 1));
+              }
+            }}
+            disableDecrement={!isAvailable || (inCartQty === 0 && displayQty <= 1)}
+            disableIncrement={!isAvailable || displayQty >= maxStock}
+            itemLabel={product.name}
+          />
+
+          {inCartQty > 0 ? (
+            <button
+              type="button"
+              onClick={() => setIsCartOpen(true)}
+              className="flex h-9 w-full items-center justify-center gap-1.5 rounded-md bg-[#282828] px-3 text-xs font-semibold text-white shadow-sm hover:bg-neutral-800 active:scale-[0.98] transition-all cursor-pointer"
+            >
+              <Check className="h-3.5 w-3.5 text-[#F68B1E]" />
+              <span>IN CART ({inCartQty}) · VIEW CART</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={!isAvailable}
+              onClick={() => {
+                if (!isAvailable) return;
+                addToCart(product, displayQty);
+                setPendingQty(1);
+              }}
+              className="flex h-9 w-full items-center justify-center gap-1.5 rounded-md bg-[#F68B1E] px-3 text-xs font-semibold text-white shadow-sm hover:bg-[#E0760C] active:scale-[0.98] disabled:bg-neutral-300 disabled:text-neutral-600 disabled:cursor-not-allowed transition-all cursor-pointer"
+            >
+              <ShoppingCart className="h-3.5 w-3.5" />
+              <span>{isAvailable ? 'ADD TO CART' : 'OUT OF STOCK'}</span>
+            </button>
+          )}
         </div>
       </div>
     </article>

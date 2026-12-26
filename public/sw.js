@@ -1,4 +1,4 @@
-const CACHE_NAME = 'hosanna-shell-v18';
+const CACHE_NAME = 'hosanna-shell-v20';
 const SHELL_ASSETS = [
   '/',
   '/manifest.json',

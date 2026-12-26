@@ -24,7 +24,7 @@ interface StoreContextValue {
   isCartOpen: boolean;
   setIsCartOpen: (open: boolean) => void;
   addToCart: (product: Product, quantity?: number) => void;
-  updateCartQty: (productId: number, quantity: number) => void;
+  updateCartQty: (productId: number, quantity: number, maxStockOverride?: number) => void;
   removeFromCart: (productId: number) => void;
   clearCart: () => void;
   toggleWishlist: (productId: number, productName?: string) => void;
@@ -111,21 +111,46 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const resolveMaxStock = (stockCount?: number): number => {
+    if (typeof stockCount === 'number' && Number.isFinite(stockCount)) {
+      if (stockCount <= 0) return 0;
+      return Math.min(50, Math.floor(stockCount));
+    }
+    return 50;
+  };
+
   const addToCart = useCallback(
     (product: Product, quantity = 1) => {
-      if (!product.inStock) {
+      const maxStock = resolveMaxStock(product.stockCount);
+      if (!product.inStock || maxStock <= 0) {
         showToast(`${product.name} is currently out of stock.`, 'error');
         return;
       }
+
+      let hitCap = false;
+      let addedNew = false;
+
       setCart((prev) => {
         const existing = prev.find((item) => item.productId === product.id);
         if (existing) {
+          if (existing.quantity >= maxStock) {
+            hitCap = true;
+            return prev.map((item) =>
+              item.productId === product.id ? { ...item, maxStock } : item,
+            );
+          }
+          const nextQty = Math.min(maxStock, existing.quantity + quantity);
+          if (existing.quantity + quantity > maxStock) {
+            hitCap = true;
+          }
           return prev.map((item) =>
             item.productId === product.id
-              ? { ...item, quantity: Math.min(50, item.quantity + quantity) }
+              ? { ...item, quantity: nextQty, maxStock }
               : item,
           );
         }
+        addedNew = true;
+        const initialQty = Math.min(maxStock, Math.max(1, quantity));
         return [
           ...prev,
           {
@@ -135,28 +160,59 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             category: product.category,
             priceNgn: product.priceNgn,
             imageUrl: product.imageUrl,
-            quantity: Math.min(50, quantity),
+            quantity: initialQty,
+            maxStock,
           },
         ];
       });
-      showToast(`Added "${product.name}" to your cart`);
+
+      if (hitCap && !addedNew) {
+        showToast(`Only ${maxStock} available in stock for "${product.name}".`, 'info');
+      } else {
+        showToast(`Added "${product.name}" to your cart`);
+      }
     },
     [showToast],
   );
 
-  const updateCartQty = useCallback((productId: number, quantity: number) => {
-    if (quantity <= 0) {
-      setCart((prev) => prev.filter((item) => item.productId !== productId));
-      return;
-    }
-    setCart((prev) =>
-      prev.map((item) =>
-        item.productId === productId
-          ? { ...item, quantity: Math.min(50, quantity) }
-          : item,
-      ),
-    );
-  }, []);
+  const updateCartQty = useCallback(
+    (productId: number, quantity: number, maxStockOverride?: number) => {
+      if (quantity <= 0) {
+        setCart((prev) => prev.filter((item) => item.productId !== productId));
+        return;
+      }
+
+      let cappedAt: number | null = null;
+      let cappedName = '';
+
+      setCart((prev) =>
+        prev.map((item) => {
+          if (item.productId !== productId) return item;
+          const cap = resolveMaxStock(maxStockOverride ?? item.maxStock);
+          if (cap <= 0) {
+            cappedAt = 0;
+            cappedName = item.name;
+            return item;
+          }
+          const nextQty = Math.min(cap, quantity);
+          if (quantity > cap) {
+            cappedAt = cap;
+            cappedName = item.name;
+          }
+          return {
+            ...item,
+            quantity: nextQty,
+            maxStock: maxStockOverride !== undefined ? cap : item.maxStock,
+          };
+        }),
+      );
+
+      if (cappedAt !== null && cappedAt > 0) {
+        showToast(`Only ${cappedAt} available in stock for "${cappedName}".`, 'info');
+      }
+    },
+    [showToast],
+  );
 
   const removeFromCart = useCallback((productId: number) => {
     setCart((prev) => prev.filter((item) => item.productId !== productId));

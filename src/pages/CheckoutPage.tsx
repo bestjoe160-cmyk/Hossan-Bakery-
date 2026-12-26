@@ -15,8 +15,10 @@ import {
   Landmark,
   Clock,
   RefreshCw,
+  Trash2,
 } from 'lucide-react';
 import { ProductImage } from '../components/ProductImage';
+import { QuantityStepper } from '../components/QuantityStepper';
 import { PrintableReceipt } from '../components/PrintableReceipt';
 import { useStore } from '../context/StoreContext';
 import {
@@ -50,7 +52,15 @@ type PaymentChoice = 'bank_transfer' | 'paystack' | 'whatsapp_transfer';
 
 export function CheckoutPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { cart, cartSubtotalNgn, clearCart, config, showToast } = useStore();
+  const {
+    cart,
+    cartSubtotalNgn,
+    clearCart,
+    updateCartQty,
+    removeFromCart,
+    config,
+    showToast,
+  } = useStore();
 
   const methodParam = searchParams.get('method');
   const initialMethod: PaymentChoice =
@@ -1107,21 +1117,51 @@ export function CheckoutPage() {
             Order Summary
           </h2>
 
-          <ul className="divide-y divide-neutral-100 max-h-72 overflow-y-auto pr-1">
+          <ul className="divide-y divide-neutral-100 max-h-80 overflow-y-auto pr-1">
             {cart.map((item) => (
-              <li key={item.productId} className="flex items-center gap-3 py-3">
-                <div className="h-12 w-14 shrink-0 overflow-hidden rounded bg-neutral-100">
-                  <ProductImage src={item.imageUrl} alt={item.name} />
+              <li key={item.productId} className="py-3 space-y-2.5">
+                <div className="flex items-start gap-3">
+                  <div className="h-12 w-14 shrink-0 overflow-hidden rounded bg-neutral-100">
+                    <ProductImage src={item.imageUrl} alt={item.name} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="line-clamp-2 text-sm font-medium leading-snug text-[#282828]">
+                      {item.name}
+                    </p>
+                    <p className="mt-0.5 text-xs text-neutral-500 tabular-nums">
+                      {formatNaira(item.priceNgn)} each
+                    </p>
+                  </div>
+                  <span className="text-sm font-bold text-[#282828] tabular-nums shrink-0">
+                    {formatNaira(item.priceNgn * item.quantity)}
+                  </span>
                 </div>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium text-[#282828]">{item.name}</p>
-                  <p className="text-xs text-neutral-500 tabular-nums">
-                    Qty {item.quantity} × {formatNaira(item.priceNgn)}
+                <div className="flex items-center justify-between gap-2 pl-[4.25rem]">
+                  <QuantityStepper
+                    value={item.quantity}
+                    onDecrement={() => updateCartQty(item.productId, item.quantity - 1)}
+                    onIncrement={() => updateCartQty(item.productId, item.quantity + 1)}
+                    disableDecrement={item.quantity <= 1}
+                    disableIncrement={
+                      typeof item.maxStock === 'number' && item.quantity >= item.maxStock
+                    }
+                    itemLabel={item.name}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => removeFromCart(item.productId)}
+                    aria-label={`Remove ${item.name} from order`}
+                    className="inline-flex items-center gap-1 rounded px-2 py-1.5 text-xs font-medium text-neutral-500 hover:bg-red-50 hover:text-red-600 transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Remove</span>
+                  </button>
+                </div>
+                {typeof item.maxStock === 'number' && item.quantity >= item.maxStock && (
+                  <p className="pl-[4.25rem] text-[11px] font-medium text-[#F68B1E]">
+                    Max available stock ({item.maxStock})
                   </p>
-                </div>
-                <span className="text-sm font-semibold text-[#282828] tabular-nums shrink-0">
-                  {formatNaira(item.priceNgn * item.quantity)}
-                </span>
+                )}
               </li>
             ))}
           </ul>

@@ -25,6 +25,7 @@ export interface CartItem {
   priceNgn: number;
   imageUrl: string;
   quantity: number;
+  maxStock?: number;
 }
 
 export interface OrderItemSummary {

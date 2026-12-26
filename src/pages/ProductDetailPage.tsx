@@ -6,14 +6,13 @@ import {
   Truck,
   CheckCircle2,
   XCircle,
-  Minus,
-  Plus,
   MessageCircle,
   ChevronRight,
   CreditCard,
 } from 'lucide-react';
 import { ProductImage } from '../components/ProductImage';
 import { ProductCard } from '../components/ProductCard';
+import { QuantityStepper } from '../components/QuantityStepper';
 import { useStore } from '../context/StoreContext';
 import { buildWhatsAppLink, calcDiscountPercent, formatNaira } from '../lib/format';
 import type { Product } from '../lib/types';
@@ -21,7 +20,15 @@ import type { Product } from '../lib/types';
 export function ProductDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { addToCart, toggleWishlist, isWishlisted, config } = useStore();
+  const {
+    cart,
+    addToCart,
+    updateCartQty,
+    setIsCartOpen,
+    toggleWishlist,
+    isWishlisted,
+    config,
+  } = useStore();
 
   const [product, setProduct] = useState<Product | null>(null);
   const [related, setRelated] = useState<Product[]>([]);
@@ -104,6 +111,14 @@ export function ProductDetailPage() {
   const saved = isWishlisted(product.id);
   const discount = calcDiscountPercent(product.priceNgn, product.comparePriceNgn);
   const gallery = product.galleryUrls.length > 0 ? product.galleryUrls : [product.imageUrl];
+  const cartItem = cart.find((item) => item.productId === product.id);
+  const maxStock =
+    typeof product.stockCount === 'number' && Number.isFinite(product.stockCount)
+      ? product.stockCount <= 0
+        ? 0
+        : Math.min(50, Math.floor(product.stockCount))
+      : 50;
+  const isAvailable = product.inStock && maxStock > 0;
 
   return (
     <div className="mx-auto max-w-[1280px] px-4 py-6 space-y-6">
@@ -167,10 +182,15 @@ export function ProductDetailPage() {
 
           {/* Availability */}
           <div className="flex items-center gap-2">
-            {product.inStock ? (
+            {isAvailable ? (
               <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-emerald-700">
                 <CheckCircle2 className="h-4 w-4" />
-                <span>In Stock</span>
+                <span>
+                  In Stock
+                  {typeof product.stockCount === 'number' && product.stockCount > 0
+                    ? ` (${product.stockCount} available)`
+                    : ''}
+                </span>
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-red-700">
@@ -199,41 +219,67 @@ export function ProductDetailPage() {
 
           {/* Quantity & Actions */}
           <div className="space-y-3">
-            <div className="flex items-center gap-3">
-              <span className="text-sm font-medium text-neutral-700">Quantity</span>
-              <div className="inline-flex items-center rounded-md border border-neutral-300">
-                <button
-                  type="button"
-                  onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-                  aria-label="Decrease quantity"
-                  className="h-10 w-10 inline-flex items-center justify-center hover:bg-neutral-100 cursor-pointer"
-                >
-                  <Minus className="h-4 w-4" />
-                </button>
-                <span className="min-w-[40px] text-center text-sm font-bold tabular-nums">
-                  {quantity}
+            {cartItem && cartItem.quantity > 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                <span className="font-medium text-emerald-700">In your cart</span>
+                <span className="font-bold text-[#282828] tabular-nums">
+                  Subtotal: {formatNaira(cartItem.quantity * product.priceNgn)}
                 </span>
+              </div>
+            ) : (
+              isAvailable && (
+                <div className="flex items-center gap-3">
+                  <span className="text-sm font-medium text-neutral-700">Quantity</span>
+                  <QuantityStepper
+                    size="lg"
+                    value={quantity}
+                    onDecrement={() => setQuantity((q) => Math.max(1, q - 1))}
+                    onIncrement={() => setQuantity((q) => Math.min(maxStock, q + 1))}
+                    disableDecrement={quantity <= 1}
+                    disableIncrement={quantity >= maxStock}
+                    itemLabel={product.name}
+                  />
+                </div>
+              )
+            )}
+
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              {cartItem && cartItem.quantity > 0 ? (
+                <>
+                  <div className="shrink-0">
+                    <QuantityStepper
+                      size="lg"
+                      value={cartItem.quantity}
+                      onDecrement={() =>
+                        updateCartQty(product.id, cartItem.quantity - 1, product.stockCount)
+                      }
+                      onIncrement={() =>
+                        updateCartQty(product.id, cartItem.quantity + 1, product.stockCount)
+                      }
+                      disableIncrement={cartItem.quantity >= maxStock}
+                      itemLabel={product.name}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsCartOpen(true)}
+                    className="flex h-12 min-w-[160px] flex-1 items-center justify-center gap-2 rounded-md bg-[#F68B1E] px-5 text-sm font-semibold text-white shadow-sm hover:bg-[#E0760C] active:scale-[0.99] transition-all cursor-pointer"
+                  >
+                    <ShoppingCart className="h-4 w-4" />
+                    <span>VIEW CART ({cartItem.quantity})</span>
+                  </button>
+                </>
+              ) : (
                 <button
                   type="button"
-                  onClick={() => setQuantity((q) => Math.min(50, q + 1))}
-                  aria-label="Increase quantity"
-                  className="h-10 w-10 inline-flex items-center justify-center hover:bg-neutral-100 cursor-pointer"
+                  disabled={!isAvailable}
+                  onClick={() => addToCart(product, quantity)}
+                  className="flex h-12 flex-1 items-center justify-center gap-2 rounded-md bg-[#F68B1E] px-6 text-sm font-semibold text-white shadow-sm hover:bg-[#E0760C] active:scale-[0.99] disabled:bg-neutral-300 disabled:text-neutral-600 transition-all cursor-pointer"
                 >
-                  <Plus className="h-4 w-4" />
+                  <ShoppingCart className="h-4 w-4" />
+                  <span>{isAvailable ? 'ADD TO CART' : 'OUT OF STOCK'}</span>
                 </button>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-3 pt-1">
-              <button
-                type="button"
-                disabled={!product.inStock}
-                onClick={() => addToCart(product, quantity)}
-                className="flex h-12 flex-1 items-center justify-center gap-2 rounded-md bg-[#F68B1E] px-6 text-sm font-semibold text-white shadow-sm hover:bg-[#E0760C] active:scale-[0.99] disabled:bg-neutral-300 disabled:text-neutral-600 transition-all cursor-pointer"
-              >
-                <ShoppingCart className="h-4 w-4" />
-                <span>{product.inStock ? 'ADD TO CART' : 'OUT OF STOCK'}</span>
-              </button>
+              )}
 
               <button
                 type="button"
@@ -249,11 +295,19 @@ export function ProductDetailPage() {
               </button>
             </div>
 
-            {product.inStock && (
+            {cartItem && cartItem.quantity >= maxStock && (
+              <p className="text-xs font-medium text-[#F68B1E]">
+                Maximum available stock ({maxStock}) reached.
+              </p>
+            )}
+
+            {isAvailable && (
               <button
                 type="button"
                 onClick={() => {
-                  addToCart(product, quantity);
+                  if (!cartItem) {
+                    addToCart(product, quantity);
+                  }
                   navigate('/checkout?method=paystack');
                 }}
                 className="flex h-11 w-full items-center justify-center gap-2 rounded-md bg-[#282828] px-5 text-xs font-semibold tracking-wide text-white hover:bg-neutral-800 transition-colors cursor-pointer"
