@@ -139,6 +139,67 @@ const CATEGORY_ICONS: Record<string, typeof Croissant> = {
   'Small Chops & Platters': UtensilsCrossed,
 };
 
+interface CategoryFillerCard {
+  title: string;
+  subtitle: string;
+  cta: string;
+  image: string;
+  to: string;
+}
+
+const CATEGORY_FILLER_CARDS: Record<string, CategoryFillerCard[]> = {
+  'Custom Cakes': [
+    {
+      title: 'Design Your Custom Cake',
+      subtitle: 'Pick your size, flavor, tiers & personal message',
+      cta: 'REQUEST QUOTE',
+      image: HERO_IMAGES.customCakesShowcase,
+      to: '/custom-cakes',
+    },
+  ],
+  'Gift Hampers': [
+    {
+      title: 'Ribbon-Wrapped Keepsakes',
+      subtitle: 'Curated wicker hampers & gift boxes ready to impress',
+      cta: 'EXPLORE HAMPERS',
+      image: HERO_IMAGES.giftHampersShowcase,
+      to: `/shop?category=${encodeURIComponent('Gift Hampers')}`,
+    },
+  ],
+  'Pastries & Coffee': [
+    {
+      title: 'Warm Cinnamon Rolls',
+      subtitle: 'Swirled fresh with cream cheese glaze',
+      cta: 'VIEW PASTRIES',
+      image: HERO_IMAGES.cinnamonRolls,
+      to: `/shop?search=${encodeURIComponent('Cinnamon')}`,
+    },
+    {
+      title: 'Golden Glazed Donuts',
+      subtitle: 'Soft morning rings baked fresh daily',
+      cta: 'SHOP TREATS',
+      image: HERO_IMAGES.glazedDonuts,
+      to: `/shop?search=${encodeURIComponent('Donut')}`,
+    },
+  ],
+  'Small Chops & Platters': [
+    {
+      title: 'Event & Party Platters',
+      subtitle: 'Crisp samosas, spring rolls, puff-puff & grilled bites',
+      cta: 'ORDER PLATTERS',
+      image: HERO_IMAGES.smallChops,
+      to: `/shop?category=${encodeURIComponent('Small Chops & Platters')}`,
+    },
+    {
+      title: 'Pair With a Custom Cake',
+      subtitle: 'Bundle celebration cakes with small chops for events',
+      cta: 'CAKE QUOTE',
+      image: HERO_IMAGES.customCakesShowcase,
+      to: '/custom-cakes',
+    },
+  ],
+};
+
 export function HomePage() {
   const { config } = useStore();
   const [activeSlide, setActiveSlide] = useState(0);
@@ -372,19 +433,19 @@ export function HomePage() {
           </Link>
         </div>
 
-        <div className="p-4">
+        <div className="p-3 sm:p-4">
           {loading ? (
-            <div className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 lg:grid-cols-4">
               {[0, 1, 2, 3].map((i) => (
-                <div key={i} className="h-72 animate-pulse rounded-lg bg-neutral-100" />
+                <div key={i} className="h-64 sm:h-72 animate-pulse rounded-lg bg-neutral-100" />
               ))}
             </div>
           ) : (
-            <div className="flex gap-4 overflow-x-auto pb-2 hide-scrollbar snap-x snap-mandatory">
+            <div className="flex gap-3 sm:gap-4 overflow-x-auto pb-2 hide-scrollbar snap-x snap-mandatory">
               {flashProducts.map((product) => (
                 <div
                   key={product.id}
-                  className="w-[230px] sm:w-[250px] shrink-0 snap-start"
+                  className="w-[47%] sm:w-[220px] md:w-[240px] shrink-0 snap-start"
                 >
                   <ProductCard product={product} />
                 </div>
@@ -408,7 +469,7 @@ export function HomePage() {
           </Link>
         </div>
 
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
+        <div className="grid grid-cols-2 gap-3 sm:gap-4 sm:grid-cols-3 lg:grid-cols-6">
           {CATEGORY_CARDS.map((cat) => (
             <Link
               key={cat.name}
@@ -471,13 +532,13 @@ export function HomePage() {
         </div>
 
         {loading ? (
-          <div className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 lg:grid-cols-4">
             {[0, 1, 2, 3].map((i) => (
-              <div key={i} className="h-72 animate-pulse rounded-lg bg-neutral-100" />
+              <div key={i} className="h-64 sm:h-72 animate-pulse rounded-lg bg-neutral-100" />
             ))}
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 lg:grid-cols-4">
             {topSellingProducts.map((product) => (
               <ProductCard key={product.id} product={product} />
             ))}
@@ -487,34 +548,146 @@ export function HomePage() {
 
       {/* Every Product Category with Add to Cart & Qty Stepper */}
       {!loading &&
-        productsByCategory.map((group) => (
-          <section key={group.name} className="overflow-hidden rounded-lg bg-white shadow-sm">
-            <div className="flex items-center justify-between border-b border-neutral-100 px-5 py-3.5">
-              <div className="min-w-0">
-                <h2 className="font-display text-base sm:text-lg font-bold text-[#282828] truncate">
-                  {group.name}
-                </h2>
-                <p className="text-xs text-neutral-500 tabular-nums">
-                  {group.items.length} {group.items.length === 1 ? 'item' : 'items'}
-                </p>
-              </div>
-              <Link
-                to={`/shop?category=${encodeURIComponent(group.name)}`}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-[#F68B1E] hover:underline whitespace-nowrap shrink-0"
-              >
-                <span>See All</span>
-                <ChevronRight className="h-4 w-4" />
-              </Link>
+        productsByCategory.map((group) => {
+          const remainder4 = group.items.length % 4;
+          const neededDesktopFillers = remainder4 === 0 ? 0 : 4 - remainder4;
+          const fillerPool = CATEGORY_FILLER_CARDS[group.name] || [];
+          const fillersToShow = fillerPool.slice(0, neededDesktopFillers);
+          const needsMobileFiller = group.items.length % 2 === 1;
+
+          return (
+            <div key={group.name} className="space-y-8">
+              <section className="overflow-hidden rounded-lg bg-white shadow-sm">
+                <div className="flex items-center justify-between border-b border-neutral-100 px-5 py-3.5">
+                  <div className="min-w-0">
+                    <h2 className="font-display text-base sm:text-lg font-bold text-[#282828] truncate">
+                      {group.name}
+                    </h2>
+                    <p className="text-xs text-neutral-500 tabular-nums">
+                      {group.items.length} {group.items.length === 1 ? 'item' : 'items'}
+                    </p>
+                  </div>
+                  <Link
+                    to={`/shop?category=${encodeURIComponent(group.name)}`}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#F68B1E] hover:underline whitespace-nowrap shrink-0"
+                  >
+                    <span>See All</span>
+                    <ChevronRight className="h-4 w-4" />
+                  </Link>
+                </div>
+                <div className="p-3 sm:p-4">
+                  <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 lg:grid-cols-4">
+                    {group.items.map((product) => (
+                      <ProductCard key={product.id} product={product} />
+                    ))}
+                    {fillersToShow.map((card, idx) => (
+                      <Link
+                        key={card.title}
+                        to={card.to}
+                        className={`group h-full flex-col overflow-hidden rounded-lg border border-orange-100 bg-white shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-200 ${
+                          idx === 0 && needsMobileFiller
+                            ? group.items.length % 3 === 0
+                              ? 'flex md:hidden lg:flex'
+                              : 'flex'
+                            : 'hidden lg:flex'
+                        }`}
+                      >
+                        <div className="relative h-36 sm:h-auto sm:aspect-[4/3] w-full overflow-hidden bg-neutral-100">
+                          <ProductImage
+                            src={card.image}
+                            alt={card.title}
+                            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                          />
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/45 via-transparent to-transparent" />
+                          <span className="absolute left-2 top-2 rounded bg-[#F68B1E] px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-sm">
+                            Featured
+                          </span>
+                        </div>
+                        <div className="flex flex-1 flex-col p-2.5 sm:p-3.5">
+                          <p className="text-[10px] sm:text-[11px] font-medium text-[#F68B1E] truncate">
+                            {group.name}
+                          </p>
+                          <h3 className="mt-0.5 line-clamp-2 text-xs sm:text-sm font-bold leading-snug text-[#282828]">
+                            {card.title}
+                          </h3>
+                          <p className="mt-1 line-clamp-2 text-[11px] sm:text-xs text-neutral-500">
+                            {card.subtitle}
+                          </p>
+                          <span className="mt-auto pt-3 inline-flex h-9 w-full items-center justify-center gap-1 rounded-lg bg-[#282828] px-2.5 text-[11px] sm:text-xs font-semibold text-white group-hover:bg-[#F68B1E] transition-colors">
+                            <span>{card.cta}</span>
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </span>
+                        </div>
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              </section>
+
+              {/* Two Showcase Boxes Between Custom Cakes & Gift Hampers */}
+              {group.name === 'Custom Cakes' && (
+                <section
+                  aria-label="Custom Cakes and Gift Hampers Showcase"
+                  className="grid grid-cols-2 gap-3 sm:gap-4"
+                >
+                  <Link
+                    to="/custom-cakes"
+                    className="group relative aspect-[4/3] sm:aspect-[16/9] overflow-hidden rounded-lg bg-[#282828] shadow-sm"
+                  >
+                    <ProductImage
+                      src={HERO_IMAGES.customCakesShowcase}
+                      alt="Bespoke Celebration Cakes"
+                      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent" />
+                    <div className="absolute inset-x-0 bottom-0 p-3 sm:p-5 text-white">
+                      <p className="text-[10px] sm:text-xs font-semibold text-[#FFB870]">
+                        Made to Order
+                      </p>
+                      <h3 className="mt-0.5 font-display text-sm sm:text-xl font-bold leading-tight">
+                        Bespoke Celebration Cakes
+                      </h3>
+                      <p className="mt-0.5 hidden sm:block text-xs text-neutral-200">
+                        Custom flavors, tiers &amp; piped inscriptions for weddings and birthdays.
+                      </p>
+                      <span className="mt-2 inline-flex items-center gap-1 rounded bg-[#F68B1E] px-2.5 py-1 text-[10px] sm:text-xs font-semibold text-white group-hover:bg-[#E0760C] transition-colors">
+                        <span>Request Quote</span>
+                        <ArrowRight className="h-3 w-3" />
+                      </span>
+                    </div>
+                  </Link>
+
+                  <Link
+                    to={`/shop?category=${encodeURIComponent('Gift Hampers')}`}
+                    className="group relative aspect-[4/3] sm:aspect-[16/9] overflow-hidden rounded-lg bg-[#282828] shadow-sm"
+                  >
+                    <ProductImage
+                      src={HERO_IMAGES.giftHampersShowcase}
+                      alt="Curated Gift Hampers & Keepsakes"
+                      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent" />
+                    <div className="absolute inset-x-0 bottom-0 p-3 sm:p-5 text-white">
+                      <p className="text-[10px] sm:text-xs font-semibold text-[#FFB870]">
+                        Gift Ready
+                      </p>
+                      <h3 className="mt-0.5 font-display text-sm sm:text-xl font-bold leading-tight">
+                        Curated Gift Hampers
+                      </h3>
+                      <p className="mt-0.5 hidden sm:block text-xs text-neutral-200">
+                        Handwoven wicker baskets &amp; ribbon-wrapped keepsakes delivered fresh.
+                      </p>
+                      <span className="mt-2 inline-flex items-center gap-1 rounded bg-[#F68B1E] px-2.5 py-1 text-[10px] sm:text-xs font-semibold text-white group-hover:bg-[#E0760C] transition-colors">
+                        <span>Shop Hampers</span>
+                        <ArrowRight className="h-3 w-3" />
+                      </span>
+                    </div>
+                  </Link>
+                </section>
+              )}
             </div>
-            <div className="p-4">
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-                {group.items.map((product) => (
-                  <ProductCard key={product.id} product={product} />
-                ))}
-              </div>
-            </div>
-          </section>
-        ))}
+          );
+        })}
 
       {/* Customer Feedback & Reviews (Above Footer) */}
       <CustomerFeedbackSection />

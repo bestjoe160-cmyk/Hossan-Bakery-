@@ -89,4 +89,6 @@ export const HERO_IMAGES = {
   chocolateMuffins: '/src/assets/images/pastry_chocolate_muffins_1798093098623.jpg',
   glazedDonuts: '/src/assets/images/pastry_glazed_donuts_1798093096985.jpg',
   smallChops: '/src/assets/images/category_small_chops_platters_1798093761549.jpg',
+  customCakesShowcase: '/src/assets/images/custom_cakes_showcase_1798300956739.jpg',
+  giftHampersShowcase: '/src/assets/images/gift_hampers_showcase_1798300956880.jpg',
 } as const;
