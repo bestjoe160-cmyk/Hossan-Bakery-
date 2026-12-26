@@ -16,10 +16,12 @@ import {
   Clock,
   RefreshCw,
   Trash2,
+  Star,
 } from 'lucide-react';
 import { ProductImage } from '../components/ProductImage';
 import { QuantityStepper } from '../components/QuantityStepper';
 import { PrintableReceipt } from '../components/PrintableReceipt';
+import { FeedbackForm } from '../components/FeedbackForm';
 import { useStore } from '../context/StoreContext';
 import {
   DELIVERY_OPTIONS,
@@ -91,6 +93,7 @@ export function CheckoutPage() {
   const [error, setError] = useState('');
   const [cancelNotice, setCancelNotice] = useState('');
   const [receipt, setReceipt] = useState<OrderRecord | null>(null);
+  const [showPostOrderFeedback, setShowPostOrderFeedback] = useState(false);
   const [paystackResult, setPaystackResult] = useState<PaidOrderMeta | null>(null);
   const [waRedirectSeconds, setWaRedirectSeconds] = useState<number | null>(null);
   const [waRedirectDone, setWaRedirectDone] = useState(false);
@@ -828,6 +831,44 @@ export function CheckoutPage() {
         </div>
 
         <PrintableReceipt order={receipt} showActions />
+
+        {/* Subtle Post-Checkout Feedback Prompt */}
+        <section className="no-print rounded-lg border border-orange-100 bg-white p-5 shadow-sm space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-orange-50 text-[#F68B1E]">
+                <Star className="h-4 w-4 fill-[#F68B1E]" />
+              </span>
+              <div>
+                <h2 className="font-display text-sm font-bold text-[#282828]">
+                  How was your ordering experience?
+                </h2>
+                <p className="text-xs text-neutral-500">
+                  Takes less than 30 seconds — your review helps us serve Auchi even better.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowPostOrderFeedback((open) => !open)}
+              className="inline-flex h-9 items-center justify-center rounded-md border border-[#F68B1E] bg-orange-50 px-3.5 text-xs font-semibold text-[#F68B1E] hover:bg-[#F68B1E] hover:text-white transition-colors whitespace-nowrap cursor-pointer"
+            >
+              {showPostOrderFeedback ? 'Hide Form' : 'Rate Your Experience'}
+            </button>
+          </div>
+
+          {showPostOrderFeedback && (
+            <div className="border-t border-neutral-100 pt-4">
+              <FeedbackForm
+                compact
+                defaultName={receipt.customerName}
+                defaultContact={receipt.customerPhone || receipt.customerEmail}
+                defaultCategory="Website & Ordering"
+                submitLabel="SEND REVIEW"
+              />
+            </div>
+          )}
+        </section>
 
         <div className="no-print flex flex-wrap items-center gap-3">
           <Link

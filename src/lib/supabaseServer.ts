@@ -357,6 +357,16 @@ export interface SupabaseChatMessageRow {
   created_at: string | null;
 }
 
+export interface SupabaseCustomerFeedbackRow {
+  id: string;
+  created_at: string | null;
+  customer_name: string;
+  contact_info?: string | null;
+  category: string;
+  rating: number;
+  comment: string;
+}
+
 export function serializeSupabaseProduct(row: SupabaseProductRow) {
   let galleryUrls: string[] = [];
   try {
@@ -473,5 +483,23 @@ export function serializeSupabaseChatMessage(row: SupabaseChatMessageRow) {
     senderRole: row.sender_role === 'admin' ? ('admin' as const) : ('customer' as const),
     messageText: row.message_text || '',
     createdAt: row.created_at || null,
+  };
+}
+
+export function serializePublicFeedback(row: Omit<SupabaseCustomerFeedbackRow, 'contact_info'>) {
+  return {
+    id: row.id,
+    createdAt: row.created_at || null,
+    customerName: row.customer_name || 'Verified Customer',
+    category: row.category || 'Bakery & Pastries',
+    rating: Math.max(1, Math.min(5, Math.round(Number(row.rating) || 5))),
+    comment: row.comment || '',
+  };
+}
+
+export function serializeAdminFeedback(row: SupabaseCustomerFeedbackRow) {
+  return {
+    ...serializePublicFeedback(row),
+    contactInfo: row.contact_info || '',
   };
 }

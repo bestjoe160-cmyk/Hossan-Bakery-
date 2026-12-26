@@ -131,9 +131,20 @@ export const chatMessages = pgTable('chat_messages', {
   createdAt: timestamp('created_at').defaultNow(),
 });
 
+export const customerFeedback = pgTable('customer_feedback', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  createdAt: timestamp('created_at').defaultNow(),
+  customerName: text('customer_name').notNull(),
+  contactInfo: text('contact_info').notNull().default(''),
+  category: text('category').notNull(),
+  rating: integer('rating').notNull(),
+  comment: text('comment').notNull(),
+});
+
 export type ProductRow = typeof products.$inferSelect;
 export type OrderRow = typeof orders.$inferSelect;
 export type CakeInquiryRow = typeof cakeInquiries.$inferSelect;
 export type ContactMessageRow = typeof contactMessages.$inferSelect;
 export type ChatSessionRow = typeof chatSessions.$inferSelect;
 export type ChatMessageRow = typeof chatMessages.$inferSelect;
+export type CustomerFeedbackRow = typeof customerFeedback.$inferSelect;

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { ProductCard } from '../components/ProductCard';
 import { ProductImage } from '../components/ProductImage';
+import { CustomerFeedbackSection } from '../components/CustomerFeedbackSection';
 import { useStore } from '../context/StoreContext';
 import { CATEGORIES, HERO_IMAGES } from '../lib/constants';
 import { buildWhatsAppLink } from '../lib/format';
@@ -514,6 +515,9 @@ export function HomePage() {
             </div>
           </section>
         ))}
+
+      {/* Customer Feedback & Reviews (Above Footer) */}
+      <CustomerFeedbackSection />
     </div>
   );
 }

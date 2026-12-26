@@ -18,10 +18,12 @@ import {
   Archive,
   RotateCcw,
   Download,
+  Star,
 } from 'lucide-react';
 import { ProductImage } from '../components/ProductImage';
 import { PrintableReceipt } from '../components/PrintableReceipt';
 import { AdminLiveSupport } from '../components/AdminLiveSupport';
+import { AdminFeedbackTab } from '../components/AdminFeedbackTab';
 import { useStore } from '../context/StoreContext';
 import {
   CATEGORIES,
@@ -46,7 +48,7 @@ import type {
   Product,
 } from '../lib/types';
 
-type AdminTab = 'orders' | 'support' | 'cakes' | 'products' | 'overview';
+type AdminTab = 'orders' | 'support' | 'feedback' | 'cakes' | 'products' | 'overview';
 
 interface ProductFormState {
   id: number | null;
@@ -876,6 +878,7 @@ export function AdminPage() {
   const tabs: Array<{ id: AdminTab; label: string; icon: typeof Package; badge?: number }> = [
     { id: 'orders', label: 'Orders & Tracking', icon: Package },
     { id: 'support', label: 'Live Support', icon: MessageCircle, badge: unreadChatCount },
+    { id: 'feedback', label: 'Customer Feedback', icon: Star },
     { id: 'cakes', label: 'Custom Cake Requests', icon: CakeSlice },
     { id: 'products', label: 'Products & Inventory', icon: ShoppingBag },
     { id: 'overview', label: 'Sales Overview', icon: BarChart3 },
@@ -942,6 +945,15 @@ export function AdminPage() {
           onUnauthorized={handleUnauthorized}
           showToast={showToast}
           onTotalUnreadChange={setUnreadChatCount}
+        />
+      )}
+
+      {/* TAB: CUSTOMER FEEDBACK */}
+      {activeTab === 'feedback' && (
+        <AdminFeedbackTab
+          adminFetch={adminFetch}
+          onUnauthorized={handleUnauthorized}
+          showToast={showToast}
         />
       )}
 

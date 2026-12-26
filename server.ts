@@ -15,6 +15,7 @@ import {
   mediaUploads,
   chatSessions,
   chatMessages,
+  customerFeedback,
   type ProductRow,
   type OrderRow,
 } from './src/db/schema.ts';
@@ -42,10 +43,13 @@ import {
   serializeSupabaseContactMessage,
   serializeSupabaseOrder,
   serializeSupabaseProduct,
+  serializePublicFeedback,
+  serializeAdminFeedback,
   type SupabaseCakeInquiryRow,
   type SupabaseChatMessageRow,
   type SupabaseChatSessionRow,
   type SupabaseContactMessageRow,
+  type SupabaseCustomerFeedbackRow,
   type SupabaseOrderRow,
   type SupabaseProductRow,
 } from './src/lib/supabaseServer.ts';
@@ -1479,6 +1483,240 @@ function isMissingChatTableError(error: unknown): boolean {
   );
 }
 
+// ---------- Customer Feedback & Reviews ----------
+
+const VALID_FEEDBACK_CATEGORIES = [
+  'Bakery & Pastries',
+  'Gifted Collections',
+  'Delivery & Rider',
+  'Website & Ordering',
+] as const;
+
+const createFeedbackSchema = z.object({
+  customerName: z
+    .string()
+    .trim()
+    .min(2, 'Please enter your name.')
+    .max(80, 'Name must be 80 characters or fewer.'),
+  contactInfo: z
+    .string()
+    .trim()
+    .max(120, 'Contact info must be 120 characters or fewer.')
+    .optional()
+    .default(''),
+  category: z.enum(VALID_FEEDBACK_CATEGORIES, {
+    message: 'Please select a valid experience category.',
+  }),
+  rating: z
+    .number()
+    .int('Rating must be a whole number.')
+    .min(1, 'Please select a rating from 1 to 5 stars.')
+    .max(5, 'Please select a rating from 1 to 5 stars.'),
+  comment: z
+    .string()
+    .trim()
+    .min(5, 'Please share a brief comment (at least 5 characters).')
+    .max(500, 'Feedback message must be 500 characters or fewer.'),
+  website_url: z.string().optional().default(''),
+});
+
+const FEEDBACK_COOLDOWN_MS = 60_000;
+const feedbackCooldownMap = new Map<string, number>();
+
+function isMissingFeedbackTableError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const rec = error as { code?: unknown; message?: unknown };
+  const code = String(rec.code || '');
+  const message = String(rec.message || '').toLowerCase();
+  return code === '42P01' || code === 'PGRST205' || message.includes('customer_feedback');
+}
+
+function getFeedbackCooldownSecondsForIp(ip: string): number {
+  const now = Date.now();
+  const last = feedbackCooldownMap.get(ip);
+  if (!last) return 0;
+  const remainingMs = FEEDBACK_COOLDOWN_MS - (now - last);
+  if (remainingMs <= 0) {
+    feedbackCooldownMap.delete(ip);
+    return 0;
+  }
+  return Math.ceil(remainingMs / 1000);
+}
+
+function recordFeedbackCooldownForIp(ip: string): void {
+  const now = Date.now();
+  if (feedbackCooldownMap.size > 1000) {
+    for (const [key, ts] of feedbackCooldownMap.entries()) {
+      if (now - ts >= FEEDBACK_COOLDOWN_MS) {
+        feedbackCooldownMap.delete(key);
+      }
+    }
+  }
+  feedbackCooldownMap.set(ip, now);
+}
+
+app.get('/api/feedback', async (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    const sbClient = sbAdmin ?? getSupabaseAnonClient();
+    if (sbClient) {
+      // Explicitly omit contact_info so private contact details are never exposed publicly
+      const { data, error } = await sbClient
+        .from('customer_feedback')
+        .select('id, created_at, customer_name, category, rating, comment')
+        .order('created_at', { ascending: false })
+        .limit(100);
+      if (error) {
+        if (isMissingFeedbackTableError(error)) {
+          res.json({ feedback: [], setupRequired: true });
+          return;
+        }
+        throw error;
+      }
+      res.json({
+        feedback: ((data || []) as Omit<SupabaseCustomerFeedbackRow, 'contact_info'>[]).map(
+          serializePublicFeedback,
+        ),
+        setupRequired: false,
+      });
+      return;
+    }
+
+    const rows = await db
+      .select({
+        id: customerFeedback.id,
+        createdAt: customerFeedback.createdAt,
+        customerName: customerFeedback.customerName,
+        category: customerFeedback.category,
+        rating: customerFeedback.rating,
+        comment: customerFeedback.comment,
+      })
+      .from(customerFeedback)
+      .orderBy(desc(customerFeedback.createdAt))
+      .limit(100);
+
+    res.json({
+      feedback: rows.map((row) => ({
+        id: row.id,
+        createdAt: row.createdAt ? row.createdAt.toISOString() : null,
+        customerName: row.customerName,
+        category: row.category,
+        rating: row.rating,
+        comment: row.comment,
+      })),
+      setupRequired: false,
+    });
+  } catch (error) {
+    console.error('Public feedback fetch failed:', error);
+    res.status(500).json({ error: 'Unable to load customer reviews right now.' });
+  }
+});
+
+app.post('/api/feedback', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+
+  // Silent honeypot rejection before validation or DB writes
+  const rawHoneypot =
+    req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>)['website_url'] : '';
+  if (typeof rawHoneypot === 'string' && rawHoneypot.trim().length > 0) {
+    res.status(200).json({ ok: true, silentlyIgnored: true });
+    return;
+  }
+
+  const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown').slice(0, 100);
+  const waitSeconds = getFeedbackCooldownSecondsForIp(clientIp);
+  if (waitSeconds > 0) {
+    res.status(429).json({
+      error: `Please wait ${waitSeconds} seconds before submitting another review.`,
+      retryAfterSeconds: waitSeconds,
+    });
+    return;
+  }
+
+  const parsed = createFeedbackSchema.safeParse({
+    ...req.body,
+    rating: req.body && typeof req.body === 'object' ? Number((req.body as Record<string, unknown>)['rating']) : undefined,
+  });
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Please check your feedback details.',
+    });
+    return;
+  }
+
+  const { customerName, contactInfo, category, rating, comment } = parsed.data;
+
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    const sbClient = sbAdmin ?? getSupabaseAnonClient();
+    if (sbClient) {
+      const { data, error } = await sbClient
+        .from('customer_feedback')
+        .insert({
+          customer_name: customerName,
+          contact_info: contactInfo,
+          category,
+          rating,
+          comment,
+        })
+        .select('id, created_at, customer_name, category, rating, comment')
+        .single();
+      if (error) {
+        if (isMissingFeedbackTableError(error)) {
+          res.status(409).json({
+            error: 'Customer feedback table is not set up yet. Run the feedback SQL in Supabase.',
+          });
+          return;
+        }
+        throw error;
+      }
+      recordFeedbackCooldownForIp(clientIp);
+      res.status(201).json({
+        ok: true,
+        feedback: serializePublicFeedback(data as Omit<SupabaseCustomerFeedbackRow, 'contact_info'>),
+      });
+      return;
+    }
+
+    const [created] = await db
+      .insert(customerFeedback)
+      .values({
+        customerName,
+        contactInfo,
+        category,
+        rating,
+        comment,
+      })
+      .returning({
+        id: customerFeedback.id,
+        createdAt: customerFeedback.createdAt,
+        customerName: customerFeedback.customerName,
+        category: customerFeedback.category,
+        rating: customerFeedback.rating,
+        comment: customerFeedback.comment,
+      });
+
+    recordFeedbackCooldownForIp(clientIp);
+    res.status(201).json({
+      ok: true,
+      feedback: created
+        ? {
+            id: created.id,
+            createdAt: created.createdAt ? created.createdAt.toISOString() : null,
+            customerName: created.customerName,
+            category: created.category,
+            rating: created.rating,
+            comment: created.comment,
+          }
+        : null,
+    });
+  } catch (error) {
+    console.error('Feedback submission failed:', error);
+    res.status(500).json({ error: 'Unable to save your feedback right now. Please try again.' });
+  }
+});
+
 app.post('/api/chat/sessions', async (req: Request, res: Response) => {
   const parsed = createChatSessionSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -2703,6 +2941,105 @@ app.patch(
     }
   },
 );
+
+// ---------- Admin Customer Feedback Endpoints ----------
+
+app.get('/api/admin/feedback', requireAdmin, async (_req: AuthRequest, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      const { data, error } = await sbAdmin
+        .from('customer_feedback')
+        .select('id, created_at, customer_name, contact_info, category, rating, comment')
+        .order('created_at', { ascending: false });
+      if (error) {
+        if (isMissingFeedbackTableError(error)) {
+          res.status(409).json({
+            error: 'Customer feedback table is not set up yet. Run the feedback SQL in Supabase.',
+          });
+          return;
+        }
+        throw error;
+      }
+      res.json({
+        feedback: ((data || []) as SupabaseCustomerFeedbackRow[]).map(serializeAdminFeedback),
+      });
+      return;
+    }
+
+    const rows = await db
+      .select()
+      .from(customerFeedback)
+      .orderBy(desc(customerFeedback.createdAt));
+
+    res.json({
+      feedback: rows.map((row) => ({
+        id: row.id,
+        createdAt: row.createdAt ? row.createdAt.toISOString() : null,
+        customerName: row.customerName,
+        contactInfo: row.contactInfo || '',
+        category: row.category,
+        rating: row.rating,
+        comment: row.comment,
+      })),
+    });
+  } catch (error) {
+    console.error('Admin feedback fetch failed:', error);
+    res.status(500).json({ error: 'Unable to load customer feedback.' });
+  }
+});
+
+app.delete('/api/admin/feedback/:id', requireAdmin, async (req: AuthRequest, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const idParsed = uuidParamSchema.safeParse(req.params['id']);
+  if (!idParsed.success) {
+    res.status(400).json({ error: 'Invalid feedback entry ID.' });
+    return;
+  }
+  const feedbackId = idParsed.data;
+
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      const { data, error } = await sbAdmin
+        .from('customer_feedback')
+        .delete()
+        .eq('id', feedbackId)
+        .select('id')
+        .maybeSingle();
+      if (error) {
+        if (isMissingFeedbackTableError(error)) {
+          res.status(409).json({
+            error: 'Customer feedback table is not set up yet. Run the feedback SQL in Supabase.',
+          });
+          return;
+        }
+        throw error;
+      }
+      if (!data) {
+        res.status(404).json({ error: 'Feedback entry not found.' });
+        return;
+      }
+      res.json({ ok: true, deletedId: feedbackId });
+      return;
+    }
+
+    const [deleted] = await db
+      .delete(customerFeedback)
+      .where(eq(customerFeedback.id, feedbackId))
+      .returning({ id: customerFeedback.id });
+
+    if (!deleted) {
+      res.status(404).json({ error: 'Feedback entry not found.' });
+      return;
+    }
+    res.json({ ok: true, deletedId: feedbackId });
+  } catch (error) {
+    console.error('Admin feedback delete failed:', error);
+    res.status(500).json({ error: 'Unable to delete feedback entry.' });
+  }
+});
 
 app.get('/api/admin/products', requireAdmin, async (_req: AuthRequest, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');

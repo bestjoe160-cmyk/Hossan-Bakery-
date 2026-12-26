@@ -125,3 +125,22 @@ export interface ChatMessageRecord {
   messageText: string;
   createdAt: string | null;
 }
+
+export type FeedbackCategory =
+  | 'Bakery & Pastries'
+  | 'Gifted Collections'
+  | 'Delivery & Rider'
+  | 'Website & Ordering';
+
+export interface PublicFeedbackRecord {
+  id: string;
+  createdAt: string | null;
+  customerName: string;
+  category: FeedbackCategory | string;
+  rating: number;
+  comment: string;
+}
+
+export interface AdminFeedbackRecord extends PublicFeedbackRecord {
+  contactInfo: string;
+}
