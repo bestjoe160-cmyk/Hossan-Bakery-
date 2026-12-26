@@ -22,13 +22,6 @@ import {
 import { STARTER_PRODUCTS } from './src/db/seed-data.ts';
 import {
   requireAdmin,
-  getEnvAdminPassword,
-  getStoredAdminHash,
-  saveInitialAdminPassword,
-  verifyEnvPassword,
-  verifyPasswordHash,
-  issueAdminToken,
-  revokeAdminToken,
   type AuthRequest,
 } from './src/middleware/auth.ts';
 import {
@@ -2031,107 +2024,14 @@ app.post('/api/chat/sessions/:id/messages', async (req: Request, res: Response) 
   }
 });
 
-// ---------- Password-Only Admin Auth Endpoints ----------
+// ---------- Protected Admin Endpoints (Supabase Auth) ----------
 
-const adminPasswordSchema = z.object({
-  password: z.string().min(6, 'Password must be at least 6 characters.').max(128),
-});
-
-app.get('/api/admin/auth-status', async (_req: Request, res: Response) => {
-  try {
-    const envConfigured = getEnvAdminPassword().length > 0;
-    const storedHash = envConfigured ? 'env' : await getStoredAdminHash();
-    res.json({
-      needsSetup: !envConfigured && !storedHash,
-      envConfigured,
-    });
-  } catch (error) {
-    console.error('Admin auth status check failed:', error);
-    res.status(500).json({ error: 'Unable to check admin status.' });
-  }
-});
-
-app.post('/api/admin/setup', async (req: Request, res: Response) => {
-  const parsed = adminPasswordSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Please choose a password with at least 6 characters.' });
-    return;
-  }
-
-  try {
-    if (getEnvAdminPassword().length > 0) {
-      res.status(409).json({
-        error: 'An admin password is already configured in server environment settings.',
-      });
-      return;
-    }
-
-    const saved = await saveInitialAdminPassword(parsed.data.password);
-    if (!saved) {
-      res.status(409).json({
-        error: 'Admin password has already been claimed. Please sign in with your password.',
-      });
-      return;
-    }
-
-    const { token, exp } = await issueAdminToken();
-    res.status(201).json({ token, exp });
-  } catch (error) {
-    console.error('Admin setup failed:', error);
-    res.status(500).json({ error: 'Could not save the admin password. Please try again.' });
-  }
-});
-
-app.post('/api/admin/login', async (req: Request, res: Response) => {
-  const parsed = adminPasswordSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Please enter the admin password.' });
-    return;
-  }
-
-  try {
-    const envPass = getEnvAdminPassword();
-    let valid = false;
-
-    if (envPass.length > 0) {
-      valid = verifyEnvPassword(parsed.data.password, envPass);
-    } else {
-      const storedHash = await getStoredAdminHash();
-      if (!storedHash) {
-        res.status(409).json({
-          error: 'No admin password has been set yet. Please set one first.',
-          needsSetup: true,
-        });
-        return;
-      }
-      valid = verifyPasswordHash(parsed.data.password, storedHash);
-    }
-
-    if (!valid) {
-      res.status(401).json({ error: 'Incorrect password. Please try again.' });
-      return;
-    }
-
-    const { token, exp } = await issueAdminToken();
-    res.json({ token, exp });
-  } catch (error) {
-    console.error('Admin login failed:', error);
-    res.status(500).json({ error: 'Unable to verify password right now.' });
-  }
-});
-
-app.post('/api/admin/logout', async (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    await revokeAdminToken(authHeader.slice('Bearer '.length).trim());
-  }
-  res.json({ ok: true });
-});
-
-// ---------- Protected Admin Endpoints ----------
-
-app.get('/api/admin/me', requireAdmin, (_req: AuthRequest, res: Response) => {
-  res.json({ role: 'admin' });
+app.get('/api/admin/me', requireAdmin, (req: AuthRequest, res: Response) => {
+  res.json({
+    role: 'admin',
+    id: req.adminUser?.id || '',
+    email: req.adminUser?.email || '',
+  });
 });
 
 app.get('/api/admin/overview', requireAdmin, async (_req: AuthRequest, res: Response) => {

@@ -19,6 +19,7 @@ import {
   RotateCcw,
   Download,
   Star,
+  Mail,
 } from 'lucide-react';
 import { ProductImage } from '../components/ProductImage';
 import { PrintableReceipt } from '../components/PrintableReceipt';
@@ -38,7 +39,7 @@ import {
   filterOrdersByDateRange,
   type SalesDateRange,
 } from '../lib/adminOrderTools';
-import { supabase } from '../lib/supabase';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { playChatChime } from '../lib/sound';
 import type {
   AdminOverview,
@@ -83,13 +84,12 @@ const EMPTY_FORM: ProductFormState = {
 export function AdminPage() {
   const { showToast } = useStore();
 
-  // Session token kept strictly in React memory (never localStorage/sessionStorage)
   const [sessionToken, setSessionToken] = useState<string | null>(null);
+  const [adminEmail, setAdminEmail] = useState<string>('');
   const [checkingStatus, setCheckingStatus] = useState(true);
-  const [needsSetup, setNeedsSetup] = useState(false);
 
+  const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
-  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [authError, setAuthError] = useState('');
   const [signingIn, setSigningIn] = useState(false);
@@ -127,13 +127,15 @@ export function AdminPage() {
   }, [activeTab]);
 
   const handleUnauthorized = useCallback(() => {
+    void supabase?.auth.signOut();
     setSessionToken(null);
+    setAdminEmail('');
     setShowProductForm(false);
     setArchiveTarget(null);
     setDeleteTarget(null);
     setClearScope(null);
     setClearConfirmed(false);
-    setAuthError('Your session expired. Please enter the admin password again.');
+    setAuthError('Your session expired. Please sign in with your email and password again.');
   }, []);
 
   const openAddProductModal = () => {
@@ -198,26 +200,6 @@ export function AdminPage() {
     [sessionToken],
   );
 
-  useEffect(() => {
-    let active = true;
-    fetch('/api/admin/auth-status')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (active && data) {
-          setNeedsSetup(Boolean(data.needsSetup));
-        }
-      })
-      .catch(() => {
-        if (active) setAuthError('Unable to check admin status right now.');
-      })
-      .finally(() => {
-        if (active) setCheckingStatus(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
-
   const loadAllAdminData = useCallback(
     async (overrideToken?: string) => {
       setLoadingData(true);
@@ -234,8 +216,25 @@ export function AdminPage() {
           inqRes.status === 401 ||
           prodRes.status === 401
         ) {
+          void supabase?.auth.signOut();
           setSessionToken(null);
-          setAuthError('Your session expired. Please enter the admin password again.');
+          setAdminEmail('');
+          setAuthError('Your session expired. Please sign in again.');
+          return;
+        }
+        if (
+          ovRes.status === 403 ||
+          ordRes.status === 403 ||
+          inqRes.status === 403 ||
+          prodRes.status === 403
+        ) {
+          const denied = await ovRes.json().catch(() => null);
+          void supabase?.auth.signOut();
+          setSessionToken(null);
+          setAdminEmail('');
+          setAuthError(
+            denied?.error || 'This account is not authorized to access the Admin Dashboard.',
+          );
           return;
         }
         if (ovRes.ok) setOverview((await ovRes.json()).overview);
@@ -250,6 +249,69 @@ export function AdminPage() {
     },
     [adminFetch],
   );
+
+  const loadAllAdminDataRef = useRef(loadAllAdminData);
+  useEffect(() => {
+    loadAllAdminDataRef.current = loadAllAdminData;
+  }, [loadAllAdminData]);
+
+  // Restore persisted Supabase Auth session and subscribe to auth state changes
+  useEffect(() => {
+    const client = supabase;
+    if (!client) {
+      setCheckingStatus(false);
+      setAuthError(
+        'Supabase Auth is not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to your environment variables.',
+      );
+      return;
+    }
+
+    let active = true;
+
+    client.auth
+      .getSession()
+      .then(({ data, error }) => {
+        if (!active) return;
+        if (error) {
+          setAuthError('Unable to restore your admin session. Please sign in again.');
+          return;
+        }
+        const session = data.session;
+        if (session?.access_token) {
+          setSessionToken(session.access_token);
+          setAdminEmail(session.user?.email || '');
+          setAuthError('');
+          void loadAllAdminDataRef.current(session.access_token);
+        }
+      })
+      .finally(() => {
+        if (active) setCheckingStatus(false);
+      });
+
+    const { data: authListener } = client.auth.onAuthStateChange((event, session) => {
+      if (!active) return;
+      if (session?.access_token) {
+        setSessionToken(session.access_token);
+        setAdminEmail(session.user?.email || '');
+        if (event === 'SIGNED_IN') {
+          setAuthError('');
+          void loadAllAdminDataRef.current(session.access_token);
+        }
+      } else {
+        setSessionToken(null);
+        setAdminEmail('');
+        setOrders([]);
+        setInquiries([]);
+        setProducts([]);
+        setOverview(null);
+      }
+    });
+
+    return () => {
+      active = false;
+      authListener.subscription.unsubscribe();
+    };
+  }, []);
 
   // Keep Live Support unread badge & alert chime active across all admin tabs
   useEffect(() => {
@@ -322,54 +384,65 @@ export function AdminPage() {
     };
   }, [sessionToken, adminFetch]);
 
-  const handlePasswordSubmit = async (e: FormEvent) => {
+  const handleSignInSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setAuthError('');
 
-    if (needsSetup && passwordInput !== confirmPasswordInput) {
-      setAuthError('Passwords do not match. Please re-enter carefully.');
+    const client = supabase;
+    if (!client) {
+      setAuthError('Supabase Auth is not configured on this deployment.');
+      return;
+    }
+
+    const email = emailInput.trim();
+    if (!email || !email.includes('@')) {
+      setAuthError('Please enter a valid admin email address.');
+      return;
+    }
+    if (passwordInput.length < 6) {
+      setAuthError('Please enter your password (at least 6 characters).');
       return;
     }
 
     setSigningIn(true);
     try {
-      const endpoint = needsSetup ? '/api/admin/setup' : '/api/admin/login';
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: passwordInput }),
+      const { data, error } = await client.auth.signInWithPassword({
+        email,
+        password: passwordInput,
       });
-      const data = await res.json().catch(() => null);
-      if (!res.ok) {
-        if (data?.needsSetup) setNeedsSetup(true);
-        throw new Error(data?.error || 'Unable to unlock dashboard.');
+      if (error || !data.session?.access_token) {
+        throw new Error(error?.message || 'Invalid email or password. Please try again.');
       }
 
-      const token = String(data.token);
-      setSessionToken(token);
-      setNeedsSetup(false);
       setPasswordInput('');
-      setConfirmPasswordInput('');
-      await loadAllAdminData(token);
+      setSessionToken(data.session.access_token);
+      setAdminEmail(data.user?.email || email);
+      showToast('Signed in to Admin Dashboard.');
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Incorrect password.');
+      setAuthError(
+        err instanceof Error ? err.message : 'Unable to sign in. Please check your credentials.',
+      );
     } finally {
       setSigningIn(false);
     }
   };
 
   const handleSignOut = async () => {
-    const token = sessionToken;
     setSessionToken(null);
+    setAdminEmail('');
     setOrders([]);
     setInquiries([]);
+    setProducts([]);
     setOverview(null);
-    if (token) {
-      await fetch('/api/admin/logout', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      }).catch(() => {});
+    setShowProductForm(false);
+    setArchiveTarget(null);
+    setDeleteTarget(null);
+    setClearScope(null);
+    setClearConfirmed(false);
+    if (supabase) {
+      await supabase.auth.signOut().catch(() => {});
     }
+    showToast('Signed out of Admin Dashboard.');
   };
 
   const handleUpdateOrder = async (
@@ -777,14 +850,18 @@ export function AdminPage() {
               <Lock className="h-5 w-5" />
             </span>
             <h1 className="font-display text-xl font-bold text-[#282828]">
-              {needsSetup ? 'Set Admin Password' : 'Admin Dashboard'}
+              Admin Sign In
             </h1>
             <p className="text-xs text-neutral-500">
-              {needsSetup
-                ? 'First-time setup: create the password to protect orders, cakes, and inventory.'
-                : 'Enter the staff password to unlock the Hosanna Bakery dashboard.'}
+              Sign in with your Hosanna staff email and password to manage orders, feedback, and inventory.
             </p>
           </div>
+
+          {!isSupabaseConfigured && (
+            <div className="rounded-md border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+              Supabase environment variables are missing. Set <strong>VITE_SUPABASE_URL</strong> and <strong>VITE_SUPABASE_ANON_KEY</strong> to enable Admin sign-in.
+            </div>
+          )}
 
           {authError && (
             <div className="rounded-md border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800">
@@ -792,13 +869,36 @@ export function AdminPage() {
             </div>
           )}
 
-          <form onSubmit={handlePasswordSubmit} className="space-y-3.5">
+          <form onSubmit={handleSignInSubmit} className="space-y-3.5">
+            <div>
+              <label
+                htmlFor="admin-email"
+                className="block text-xs font-semibold text-neutral-700 mb-1"
+              >
+                Admin Email
+              </label>
+              <div className="relative">
+                <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+                <input
+                  id="admin-email"
+                  type="email"
+                  required
+                  autoComplete="email"
+                  autoFocus
+                  value={emailInput}
+                  onChange={(e) => setEmailInput(e.target.value)}
+                  placeholder="you@example.com"
+                  className="h-11 w-full rounded-md border border-neutral-300 pl-9 pr-3.5 text-sm focus:border-[#F68B1E] focus:outline-none focus:ring-2 focus:ring-[#F68B1E]/25"
+                />
+              </div>
+            </div>
+
             <div>
               <label
                 htmlFor="admin-password"
                 className="block text-xs font-semibold text-neutral-700 mb-1"
               >
-                {needsSetup ? 'New Password' : 'Password'}
+                Password
               </label>
               <div className="relative">
                 <input
@@ -806,7 +906,7 @@ export function AdminPage() {
                   type={showPassword ? 'text' : 'password'}
                   required
                   minLength={6}
-                  autoFocus
+                  autoComplete="current-password"
                   value={passwordInput}
                   onChange={(e) => setPasswordInput(e.target.value)}
                   placeholder="Enter password"
@@ -823,39 +923,18 @@ export function AdminPage() {
               </div>
             </div>
 
-            {needsSetup && (
-              <div>
-                <label
-                  htmlFor="admin-password-confirm"
-                  className="block text-xs font-semibold text-neutral-700 mb-1"
-                >
-                  Confirm Password
-                </label>
-                <input
-                  id="admin-password-confirm"
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  minLength={6}
-                  value={confirmPasswordInput}
-                  onChange={(e) => setConfirmPasswordInput(e.target.value)}
-                  placeholder="Re-enter password"
-                  className="h-11 w-full rounded-md border border-neutral-300 px-3.5 text-sm focus:border-[#F68B1E] focus:outline-none focus:ring-2 focus:ring-[#F68B1E]/25"
-                />
-              </div>
-            )}
-
             <button
               type="submit"
-              disabled={signingIn}
-              className="h-11 w-full rounded-md bg-[#F68B1E] text-xs font-semibold tracking-wide text-white shadow-sm hover:bg-[#E0760C] disabled:opacity-60 transition-colors cursor-pointer"
+              disabled={signingIn || !isSupabaseConfigured}
+              className="h-11 w-full rounded-md bg-[#F68B1E] text-xs font-semibold tracking-wide text-white shadow-sm hover:bg-[#E0760C] disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
             >
-              {signingIn
-                ? 'UNLOCKING...'
-                : needsSetup
-                  ? 'SAVE PASSWORD & ENTER'
-                  : 'UNLOCK DASHBOARD'}
+              {signingIn ? 'SIGNING IN...' : 'SIGN IN TO DASHBOARD'}
             </button>
           </form>
+
+          <p className="text-center text-[11px] text-neutral-400">
+            Secured by Supabase Authentication. Manage staff accounts in your Supabase Auth dashboard.
+          </p>
         </div>
       </div>
     );
@@ -893,16 +972,18 @@ export function AdminPage() {
             Hosanna Staff Admin Dashboard
           </h1>
           <p className="text-xs text-neutral-500">
-            Manage orders, custom cake inquiries, and catalog inventory
+            {adminEmail
+              ? `Signed in as ${adminEmail}`
+              : 'Manage orders, custom cake inquiries, and catalog inventory'}
           </p>
         </div>
         <button
           type="button"
-          onClick={handleSignOut}
+          onClick={() => void handleSignOut()}
           className="inline-flex h-9 items-center gap-1.5 rounded-md border border-neutral-300 px-3.5 text-xs font-semibold text-[#282828] hover:bg-neutral-100 cursor-pointer"
         >
           <LogOut className="h-3.5 w-3.5" />
-          <span>Lock Dashboard</span>
+          <span>Logout</span>
         </button>
       </div>
 
