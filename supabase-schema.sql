@@ -116,6 +116,27 @@ CREATE TABLE IF NOT EXISTS public.users (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Live Support Chat Sessions (Supabase Realtime)
+CREATE TABLE IF NOT EXISTS public.chat_sessions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  customer_name TEXT NOT NULL,
+  customer_phone TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
+  last_message TEXT NOT NULL DEFAULT '',
+  unread_admin INTEGER NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Live Support Chat Messages (Supabase Realtime)
+CREATE TABLE IF NOT EXISTS public.chat_messages (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  session_id UUID NOT NULL REFERENCES public.chat_sessions(id) ON DELETE CASCADE,
+  sender_role TEXT NOT NULL CHECK (sender_role IN ('customer', 'admin')),
+  message_text TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 -- -------------------------------------------------------------------------
 -- 2. Indexes
 -- -------------------------------------------------------------------------
@@ -124,6 +145,8 @@ CREATE INDEX IF NOT EXISTS idx_orders_tracking_id ON public.orders (tracking_id)
 CREATE INDEX IF NOT EXISTS idx_orders_created_at ON public.orders (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_orders_archived ON public.orders (archived);
 CREATE INDEX IF NOT EXISTS idx_cake_inquiries_created_at ON public.cake_inquiries (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_updated_at ON public.chat_sessions (updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_session_created ON public.chat_messages (session_id, created_at ASC);
 
 -- -------------------------------------------------------------------------
 -- 3. Row Level Security (RLS)
@@ -150,6 +173,49 @@ CREATE POLICY "Public read media uploads"
   ON public.media_uploads FOR SELECT
   TO anon, authenticated
   USING (true);
+
+ALTER TABLE public.chat_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.chat_messages ENABLE ROW LEVEL SECURITY;
+
+-- Writes go exclusively through your Express API (service_role key) so roles
+-- and validation are enforced server-side. SELECT allows Supabase Realtime
+-- postgres_changes to push instant updates to connected browsers.
+DROP POLICY IF EXISTS "Realtime read chat sessions" ON public.chat_sessions;
+CREATE POLICY "Realtime read chat sessions"
+  ON public.chat_sessions FOR SELECT
+  TO anon, authenticated
+  USING (true);
+
+DROP POLICY IF EXISTS "Realtime read chat messages" ON public.chat_messages;
+CREATE POLICY "Realtime read chat messages"
+  ON public.chat_messages FOR SELECT
+  TO anon, authenticated
+  USING (true);
+
+-- Enable Supabase Realtime replication idempotently
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime'
+      AND schemaname = 'public'
+      AND tablename = 'chat_sessions'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.chat_sessions;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime'
+      AND schemaname = 'public'
+      AND tablename = 'chat_messages'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.chat_messages;
+  END IF;
+END
+$$;
 
 -- -------------------------------------------------------------------------
 -- 4. Supabase Storage Bucket & Policies for Product Photos

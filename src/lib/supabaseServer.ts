@@ -338,6 +338,25 @@ export interface SupabaseContactMessageRow {
   created_at: string | null;
 }
 
+export interface SupabaseChatSessionRow {
+  id: string;
+  customer_name: string;
+  customer_phone: string;
+  status: 'open' | 'resolved' | string;
+  last_message: string;
+  unread_admin: number;
+  updated_at: string | null;
+  created_at: string | null;
+}
+
+export interface SupabaseChatMessageRow {
+  id: string;
+  session_id: string;
+  sender_role: 'customer' | 'admin' | string;
+  message_text: string;
+  created_at: string | null;
+}
+
 export function serializeSupabaseProduct(row: SupabaseProductRow) {
   let galleryUrls: string[] = [];
   try {
@@ -430,6 +449,29 @@ export function serializeSupabaseContactMessage(row: SupabaseContactMessageRow) 
     phone: row.phone,
     subject: row.subject,
     message: row.message,
+    createdAt: row.created_at || null,
+  };
+}
+
+export function serializeSupabaseChatSession(row: SupabaseChatSessionRow) {
+  return {
+    id: row.id,
+    customerName: row.customer_name,
+    customerPhone: row.customer_phone || '',
+    status: row.status === 'resolved' ? ('resolved' as const) : ('open' as const),
+    lastMessage: row.last_message || '',
+    unreadAdmin: Number(row.unread_admin || 0),
+    updatedAt: row.updated_at || null,
+    createdAt: row.created_at || null,
+  };
+}
+
+export function serializeSupabaseChatMessage(row: SupabaseChatMessageRow) {
+  return {
+    id: row.id,
+    sessionId: row.session_id,
+    senderRole: row.sender_role === 'admin' ? ('admin' as const) : ('customer' as const),
+    messageText: row.message_text || '',
     createdAt: row.created_at || null,
   };
 }

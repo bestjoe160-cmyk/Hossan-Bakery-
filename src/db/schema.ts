@@ -5,6 +5,7 @@ import {
   serial,
   text,
   timestamp,
+  uuid,
 } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
@@ -109,7 +110,30 @@ export const adminCredentials = pgTable('admin_credentials', {
   updatedAt: timestamp('updated_at').defaultNow(),
 });
 
+export const chatSessions = pgTable('chat_sessions', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  customerName: text('customer_name').notNull(),
+  customerPhone: text('customer_phone').notNull().default(''),
+  status: text('status').notNull().default('open'),
+  lastMessage: text('last_message').notNull().default(''),
+  unreadAdmin: integer('unread_admin').notNull().default(0),
+  updatedAt: timestamp('updated_at').defaultNow(),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const chatMessages = pgTable('chat_messages', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  sessionId: uuid('session_id')
+    .notNull()
+    .references(() => chatSessions.id, { onDelete: 'cascade' }),
+  senderRole: text('sender_role').notNull(),
+  messageText: text('message_text').notNull(),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
 export type ProductRow = typeof products.$inferSelect;
 export type OrderRow = typeof orders.$inferSelect;
 export type CakeInquiryRow = typeof cakeInquiries.$inferSelect;
 export type ContactMessageRow = typeof contactMessages.$inferSelect;
+export type ChatSessionRow = typeof chatSessions.$inferSelect;
+export type ChatMessageRow = typeof chatMessages.$inferSelect;

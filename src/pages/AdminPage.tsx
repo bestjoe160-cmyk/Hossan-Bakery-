@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useState, useCallback, useRef, type ChangeEvent, type FormEvent } from 'react';
 import {
   Lock,
   LogOut,
@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { ProductImage } from '../components/ProductImage';
 import { PrintableReceipt } from '../components/PrintableReceipt';
+import { AdminLiveSupport } from '../components/AdminLiveSupport';
 import { useStore } from '../context/StoreContext';
 import {
   CATEGORIES,
@@ -35,14 +36,17 @@ import {
   filterOrdersByDateRange,
   type SalesDateRange,
 } from '../lib/adminOrderTools';
+import { supabase } from '../lib/supabase';
+import { playChatChime } from '../lib/sound';
 import type {
   AdminOverview,
   CakeInquiryRecord,
+  ChatSessionRecord,
   OrderRecord,
   Product,
 } from '../lib/types';
 
-type AdminTab = 'orders' | 'cakes' | 'products' | 'overview';
+type AdminTab = 'orders' | 'support' | 'cakes' | 'products' | 'overview';
 
 interface ProductFormState {
   id: number | null;
@@ -113,6 +117,12 @@ export function AdminPage() {
   const [clearConfirmed, setClearConfirmed] = useState(false);
   const [clearingOrders, setClearingOrders] = useState(false);
   const [dateRange, setDateRange] = useState<SalesDateRange>('all');
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
+  const activeTabRef = useRef<AdminTab>(activeTab);
+
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+  }, [activeTab]);
 
   const handleUnauthorized = useCallback(() => {
     setSessionToken(null);
@@ -238,6 +248,77 @@ export function AdminPage() {
     },
     [adminFetch],
   );
+
+  // Keep Live Support unread badge & alert chime active across all admin tabs
+  useEffect(() => {
+    if (!sessionToken) {
+      setUnreadChatCount(0);
+      return;
+    }
+
+    let cancelled = false;
+    const refreshUnread = async () => {
+      try {
+        const res = await adminFetch('/api/admin/chat/sessions');
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { sessions?: ChatSessionRecord[] };
+        const total = (data.sessions || []).reduce(
+          (sum, s) => sum + (s.unreadAdmin || 0),
+          0,
+        );
+        if (!cancelled) setUnreadChatCount(total);
+      } catch {
+        // Ignore if chat tables haven't been created yet
+      }
+    };
+
+    void refreshUnread();
+
+    if (!supabase) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const channel = supabase
+      .channel('admin-live-support-badge')
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'chat_messages',
+        },
+        (payload) => {
+          const row = payload.new as { sender_role?: string };
+          if (activeTabRef.current !== 'support') {
+            if (row?.sender_role === 'customer') {
+              playChatChime('admin');
+            }
+            void refreshUnread();
+          }
+        },
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'chat_sessions',
+        },
+        () => {
+          if (activeTabRef.current !== 'support') {
+            void refreshUnread();
+          }
+        },
+      )
+      .subscribe();
+
+    return () => {
+      cancelled = true;
+      void supabase?.removeChannel(channel);
+    };
+  }, [sessionToken, adminFetch]);
 
   const handlePasswordSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -792,8 +873,9 @@ export function AdminPage() {
     showToast(`Downloaded ${filename} (${visibleOrders.length} order${visibleOrders.length === 1 ? '' : 's'}).`);
   };
 
-  const tabs: Array<{ id: AdminTab; label: string; icon: typeof Package }> = [
+  const tabs: Array<{ id: AdminTab; label: string; icon: typeof Package; badge?: number }> = [
     { id: 'orders', label: 'Orders & Tracking', icon: Package },
+    { id: 'support', label: 'Live Support', icon: MessageCircle, badge: unreadChatCount },
     { id: 'cakes', label: 'Custom Cake Requests', icon: CakeSlice },
     { id: 'products', label: 'Products & Inventory', icon: ShoppingBag },
     { id: 'overview', label: 'Sales Overview', icon: BarChart3 },
@@ -839,10 +921,29 @@ export function AdminPage() {
             >
               <Icon className="h-4 w-4" />
               <span>{tab.label}</span>
+              {Boolean(tab.badge && tab.badge > 0) && (
+                <span
+                  className={`inline-flex min-w-[18px] h-[18px] items-center justify-center rounded-full px-1 text-[10px] font-bold tabular-nums ${
+                    active ? 'bg-white text-[#F68B1E]' : 'bg-emerald-600 text-white'
+                  }`}
+                >
+                  {tab.badge}
+                </span>
+              )}
             </button>
           );
         })}
       </div>
+
+      {/* TAB: LIVE SUPPORT INBOX */}
+      {activeTab === 'support' && (
+        <AdminLiveSupport
+          adminFetch={adminFetch}
+          onUnauthorized={handleUnauthorized}
+          showToast={showToast}
+          onTotalUnreadChange={setUnreadChatCount}
+        />
+      )}
 
       {loadingData && (
         <div className="rounded-lg bg-white p-6 text-center text-sm text-neutral-500 shadow-sm">

@@ -103,3 +103,24 @@ export interface StorePublicConfig {
   paystackPublicKey?: string;
   paystackServerVerifyConfigured?: boolean;
 }
+
+export type ChatSenderRole = 'customer' | 'admin';
+
+export interface ChatSessionRecord {
+  id: string;
+  customerName: string;
+  customerPhone: string;
+  status: 'open' | 'resolved';
+  lastMessage: string;
+  unreadAdmin: number;
+  updatedAt: string | null;
+  createdAt: string | null;
+}
+
+export interface ChatMessageRecord {
+  id: string;
+  sessionId: string;
+  senderRole: ChatSenderRole;
+  messageText: string;
+  createdAt: string | null;
+}

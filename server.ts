@@ -13,6 +13,8 @@ import {
   contactMessages,
   newsletterSubscribers,
   mediaUploads,
+  chatSessions,
+  chatMessages,
   type ProductRow,
   type OrderRow,
 } from './src/db/schema.ts';
@@ -35,10 +37,14 @@ import {
   markSupabaseAdminRejected,
   resolveSupabaseAdminClient,
   serializeSupabaseCakeInquiry,
+  serializeSupabaseChatMessage,
+  serializeSupabaseChatSession,
   serializeSupabaseContactMessage,
   serializeSupabaseOrder,
   serializeSupabaseProduct,
   type SupabaseCakeInquiryRow,
+  type SupabaseChatMessageRow,
+  type SupabaseChatSessionRow,
   type SupabaseContactMessageRow,
   type SupabaseOrderRow,
   type SupabaseProductRow,
@@ -1441,6 +1447,352 @@ app.post('/api/newsletter', async (req: Request, res: Response) => {
   }
 });
 
+// ---------- Live Support Chat (Supabase Realtime + Server Validation) ----------
+
+const uuidParamSchema = z.string().uuid();
+
+const createChatSessionSchema = z.object({
+  customerName: z.string().trim().min(1, 'Please enter your name.').max(100),
+  customerPhone: z.string().trim().max(32).optional().default(''),
+  initialMessage: z.string().trim().max(2000).optional().default(''),
+});
+
+const chatMessageBodySchema = z.object({
+  messageText: z.string().trim().min(1, 'Please write a message.').max(2000),
+});
+
+const updateChatSessionSchema = z.object({
+  status: z.enum(['open', 'resolved']).optional(),
+  clearUnread: z.boolean().optional(),
+});
+
+function isMissingChatTableError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const rec = error as { code?: unknown; message?: unknown };
+  const code = String(rec.code || '');
+  const message = String(rec.message || '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    message.includes('chat_sessions') ||
+    message.includes('chat_messages')
+  );
+}
+
+app.post('/api/chat/sessions', async (req: Request, res: Response) => {
+  const parsed = createChatSessionSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid chat details.' });
+    return;
+  }
+
+  const { customerName, customerPhone, initialMessage } = parsed.data;
+  const hasInitial = initialMessage.length > 0;
+  const nowIso = new Date().toISOString();
+
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      const { data: sessionRow, error: sessError } = await sbAdmin
+        .from('chat_sessions')
+        .insert({
+          customer_name: customerName,
+          customer_phone: customerPhone,
+          status: 'open',
+          last_message: hasInitial ? initialMessage : 'Started a live chat',
+          unread_admin: hasInitial ? 1 : 0,
+          updated_at: nowIso,
+        })
+        .select('*')
+        .single();
+      if (sessError) {
+        if (isMissingChatTableError(sessError)) {
+          res.status(409).json({
+            error: 'Live chat tables are not set up yet. Run the chat SQL setup in Supabase.',
+          });
+          return;
+        }
+        throw sessError;
+      }
+
+      const serializedSession = serializeSupabaseChatSession(sessionRow as SupabaseChatSessionRow);
+      const createdMessages = [];
+
+      if (hasInitial) {
+        const { data: msgRow, error: msgError } = await sbAdmin
+          .from('chat_messages')
+          .insert({
+            session_id: serializedSession.id,
+            sender_role: 'customer',
+            message_text: initialMessage,
+          })
+          .select('*')
+          .single();
+        if (msgError) throw msgError;
+        createdMessages.push(serializeSupabaseChatMessage(msgRow as SupabaseChatMessageRow));
+      }
+
+      res.status(201).json({ session: serializedSession, messages: createdMessages });
+      return;
+    }
+
+    const nowDate = new Date();
+    const [sessionRow] = await db
+      .insert(chatSessions)
+      .values({
+        customerName,
+        customerPhone,
+        status: 'open',
+        lastMessage: hasInitial ? initialMessage : 'Started a live chat',
+        unreadAdmin: hasInitial ? 1 : 0,
+        updatedAt: nowDate,
+      })
+      .returning();
+
+    const createdMessages = [];
+    if (hasInitial) {
+      const [msgRow] = await db
+        .insert(chatMessages)
+        .values({
+          sessionId: sessionRow!.id,
+          senderRole: 'customer',
+          messageText: initialMessage,
+        })
+        .returning();
+      createdMessages.push({
+        id: msgRow!.id,
+        sessionId: msgRow!.sessionId,
+        senderRole: 'customer' as const,
+        messageText: msgRow!.messageText,
+        createdAt: msgRow!.createdAt ? msgRow!.createdAt.toISOString() : null,
+      });
+    }
+
+    res.status(201).json({
+      session: {
+        id: sessionRow!.id,
+        customerName: sessionRow!.customerName,
+        customerPhone: sessionRow!.customerPhone,
+        status: sessionRow!.status === 'resolved' ? 'resolved' : 'open',
+        lastMessage: sessionRow!.lastMessage,
+        unreadAdmin: sessionRow!.unreadAdmin,
+        updatedAt: sessionRow!.updatedAt ? sessionRow!.updatedAt.toISOString() : null,
+        createdAt: sessionRow!.createdAt ? sessionRow!.createdAt.toISOString() : null,
+      },
+      messages: createdMessages,
+    });
+  } catch (error) {
+    console.error('Create chat session failed:', error);
+    res.status(500).json({ error: 'Unable to start live chat right now.' });
+  }
+});
+
+app.get('/api/chat/sessions/:id', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const idParsed = uuidParamSchema.safeParse(req.params['id']);
+  if (!idParsed.success) {
+    res.status(400).json({ error: 'Invalid chat session ID.' });
+    return;
+  }
+  const sessionId = idParsed.data;
+
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      const { data: sessionRow, error: sessError } = await sbAdmin
+        .from('chat_sessions')
+        .select('*')
+        .eq('id', sessionId)
+        .maybeSingle();
+      if (sessError) {
+        if (isMissingChatTableError(sessError)) {
+          res.status(409).json({
+            error: 'Live chat tables are not set up yet. Run the chat SQL setup in Supabase.',
+          });
+          return;
+        }
+        throw sessError;
+      }
+      if (!sessionRow) {
+        res.status(404).json({ error: 'Chat session not found.' });
+        return;
+      }
+      const { data: msgRows, error: msgError } = await sbAdmin
+        .from('chat_messages')
+        .select('*')
+        .eq('session_id', sessionId)
+        .order('created_at', { ascending: true });
+      if (msgError) throw msgError;
+
+      res.json({
+        session: serializeSupabaseChatSession(sessionRow as SupabaseChatSessionRow),
+        messages: ((msgRows || []) as SupabaseChatMessageRow[]).map(serializeSupabaseChatMessage),
+      });
+      return;
+    }
+
+    const [sessionRow] = await db
+      .select()
+      .from(chatSessions)
+      .where(eq(chatSessions.id, sessionId));
+    if (!sessionRow) {
+      res.status(404).json({ error: 'Chat session not found.' });
+      return;
+    }
+    const msgRows = await db
+      .select()
+      .from(chatMessages)
+      .where(eq(chatMessages.sessionId, sessionId))
+      .orderBy(asc(chatMessages.createdAt));
+
+    res.json({
+      session: {
+        id: sessionRow.id,
+        customerName: sessionRow.customerName,
+        customerPhone: sessionRow.customerPhone,
+        status: sessionRow.status === 'resolved' ? 'resolved' : 'open',
+        lastMessage: sessionRow.lastMessage,
+        unreadAdmin: sessionRow.unreadAdmin,
+        updatedAt: sessionRow.updatedAt ? sessionRow.updatedAt.toISOString() : null,
+        createdAt: sessionRow.createdAt ? sessionRow.createdAt.toISOString() : null,
+      },
+      messages: msgRows.map((m) => ({
+        id: m.id,
+        sessionId: m.sessionId,
+        senderRole: m.senderRole === 'admin' ? ('admin' as const) : ('customer' as const),
+        messageText: m.messageText,
+        createdAt: m.createdAt ? m.createdAt.toISOString() : null,
+      })),
+    });
+  } catch (error) {
+    console.error('Fetch chat session failed:', error);
+    res.status(500).json({ error: 'Unable to load chat conversation.' });
+  }
+});
+
+app.post('/api/chat/sessions/:id/messages', async (req: Request, res: Response) => {
+  const idParsed = uuidParamSchema.safeParse(req.params['id']);
+  if (!idParsed.success) {
+    res.status(400).json({ error: 'Invalid chat session ID.' });
+    return;
+  }
+  const parsed = chatMessageBodySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid message.' });
+    return;
+  }
+  const sessionId = idParsed.data;
+  const { messageText } = parsed.data;
+  const nowIso = new Date().toISOString();
+
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      const { data: sessionRow, error: sessError } = await sbAdmin
+        .from('chat_sessions')
+        .select('*')
+        .eq('id', sessionId)
+        .maybeSingle();
+      if (sessError) {
+        if (isMissingChatTableError(sessError)) {
+          res.status(409).json({
+            error: 'Live chat tables are not set up yet. Run the chat SQL setup in Supabase.',
+          });
+          return;
+        }
+        throw sessError;
+      }
+      if (!sessionRow) {
+        res.status(404).json({ error: 'Chat session not found.' });
+        return;
+      }
+
+      const { data: msgRow, error: msgError } = await sbAdmin
+        .from('chat_messages')
+        .insert({
+          session_id: sessionId,
+          sender_role: 'customer',
+          message_text: messageText,
+        })
+        .select('*')
+        .single();
+      if (msgError) throw msgError;
+
+      const nextUnread = Number((sessionRow as SupabaseChatSessionRow).unread_admin || 0) + 1;
+      const { data: updatedSession, error: updError } = await sbAdmin
+        .from('chat_sessions')
+        .update({
+          last_message: messageText,
+          unread_admin: nextUnread,
+          status: 'open',
+          updated_at: nowIso,
+        })
+        .eq('id', sessionId)
+        .select('*')
+        .single();
+      if (updError) throw updError;
+
+      res.status(201).json({
+        message: serializeSupabaseChatMessage(msgRow as SupabaseChatMessageRow),
+        session: serializeSupabaseChatSession(updatedSession as SupabaseChatSessionRow),
+      });
+      return;
+    }
+
+    const [sessionRow] = await db
+      .select()
+      .from(chatSessions)
+      .where(eq(chatSessions.id, sessionId));
+    if (!sessionRow) {
+      res.status(404).json({ error: 'Chat session not found.' });
+      return;
+    }
+
+    const [msgRow] = await db
+      .insert(chatMessages)
+      .values({
+        sessionId,
+        senderRole: 'customer',
+        messageText,
+      })
+      .returning();
+
+    const [updatedSession] = await db
+      .update(chatSessions)
+      .set({
+        lastMessage: messageText,
+        unreadAdmin: (sessionRow.unreadAdmin || 0) + 1,
+        status: 'open',
+        updatedAt: new Date(),
+      })
+      .where(eq(chatSessions.id, sessionId))
+      .returning();
+
+    res.status(201).json({
+      message: {
+        id: msgRow!.id,
+        sessionId: msgRow!.sessionId,
+        senderRole: 'customer' as const,
+        messageText: msgRow!.messageText,
+        createdAt: msgRow!.createdAt ? msgRow!.createdAt.toISOString() : null,
+      },
+      session: {
+        id: updatedSession!.id,
+        customerName: updatedSession!.customerName,
+        customerPhone: updatedSession!.customerPhone,
+        status: updatedSession!.status === 'resolved' ? 'resolved' : 'open',
+        lastMessage: updatedSession!.lastMessage,
+        unreadAdmin: updatedSession!.unreadAdmin,
+        updatedAt: updatedSession!.updatedAt ? updatedSession!.updatedAt.toISOString() : null,
+        createdAt: updatedSession!.createdAt ? updatedSession!.createdAt.toISOString() : null,
+      },
+    });
+  } catch (error) {
+    console.error('Send customer chat message failed:', error);
+    res.status(500).json({ error: 'Unable to send message right now.' });
+  }
+});
+
 // ---------- Password-Only Admin Auth Endpoints ----------
 
 const adminPasswordSchema = z.object({
@@ -1989,6 +2341,368 @@ app.get('/api/admin/messages', requireAdmin, async (_req: AuthRequest, res: Resp
     res.status(500).json({ error: 'Unable to load contact messages.' });
   }
 });
+
+// ---------- Admin Live Support Chat Endpoints ----------
+
+app.get('/api/admin/chat/sessions', requireAdmin, async (_req: AuthRequest, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      const { data, error } = await sbAdmin
+        .from('chat_sessions')
+        .select('*')
+        .order('updated_at', { ascending: false });
+      if (error) {
+        if (isMissingChatTableError(error)) {
+          res.status(409).json({
+            error: 'Live chat tables are not set up yet. Run the chat SQL setup in Supabase.',
+          });
+          return;
+        }
+        throw error;
+      }
+      res.json({
+        sessions: ((data || []) as SupabaseChatSessionRow[]).map(serializeSupabaseChatSession),
+      });
+      return;
+    }
+
+    const rows = await db
+      .select()
+      .from(chatSessions)
+      .orderBy(desc(chatSessions.updatedAt));
+    res.json({
+      sessions: rows.map((row) => ({
+        id: row.id,
+        customerName: row.customerName,
+        customerPhone: row.customerPhone,
+        status: row.status === 'resolved' ? 'resolved' : 'open',
+        lastMessage: row.lastMessage,
+        unreadAdmin: row.unreadAdmin,
+        updatedAt: row.updatedAt ? row.updatedAt.toISOString() : null,
+        createdAt: row.createdAt ? row.createdAt.toISOString() : null,
+      })),
+    });
+  } catch (error) {
+    console.error('Admin chat sessions fetch failed:', error);
+    res.status(500).json({ error: 'Unable to load live support chats.' });
+  }
+});
+
+app.get(
+  '/api/admin/chat/sessions/:id/messages',
+  requireAdmin,
+  async (req: AuthRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const idParsed = uuidParamSchema.safeParse(req.params['id']);
+    if (!idParsed.success) {
+      res.status(400).json({ error: 'Invalid chat session ID.' });
+      return;
+    }
+    const sessionId = idParsed.data;
+
+    try {
+      const sbAdmin = await resolveSupabaseAdminClient();
+      if (sbAdmin) {
+        const { data: sessionRow, error: sessError } = await sbAdmin
+          .from('chat_sessions')
+          .select('*')
+          .eq('id', sessionId)
+          .maybeSingle();
+        if (sessError) {
+          if (isMissingChatTableError(sessError)) {
+            res.status(409).json({
+              error: 'Live chat tables are not set up yet. Run the chat SQL setup in Supabase.',
+            });
+            return;
+          }
+          throw sessError;
+        }
+        if (!sessionRow) {
+          res.status(404).json({ error: 'Chat session not found.' });
+          return;
+        }
+
+        const { data: msgRows, error: msgError } = await sbAdmin
+          .from('chat_messages')
+          .select('*')
+          .eq('session_id', sessionId)
+          .order('created_at', { ascending: true });
+        if (msgError) throw msgError;
+
+        let finalSession = sessionRow as SupabaseChatSessionRow;
+        if (Number(finalSession.unread_admin || 0) > 0) {
+          const { data: cleared } = await sbAdmin
+            .from('chat_sessions')
+            .update({ unread_admin: 0 })
+            .eq('id', sessionId)
+            .select('*')
+            .maybeSingle();
+          if (cleared) finalSession = cleared as SupabaseChatSessionRow;
+        }
+
+        res.json({
+          session: serializeSupabaseChatSession(finalSession),
+          messages: ((msgRows || []) as SupabaseChatMessageRow[]).map(serializeSupabaseChatMessage),
+        });
+        return;
+      }
+
+      const [sessionRow] = await db
+        .select()
+        .from(chatSessions)
+        .where(eq(chatSessions.id, sessionId));
+      if (!sessionRow) {
+        res.status(404).json({ error: 'Chat session not found.' });
+        return;
+      }
+      const msgRows = await db
+        .select()
+        .from(chatMessages)
+        .where(eq(chatMessages.sessionId, sessionId))
+        .orderBy(asc(chatMessages.createdAt));
+
+      let finalSession = sessionRow;
+      if ((finalSession.unreadAdmin || 0) > 0) {
+        const [cleared] = await db
+          .update(chatSessions)
+          .set({ unreadAdmin: 0 })
+          .where(eq(chatSessions.id, sessionId))
+          .returning();
+        if (cleared) finalSession = cleared;
+      }
+
+      res.json({
+        session: {
+          id: finalSession.id,
+          customerName: finalSession.customerName,
+          customerPhone: finalSession.customerPhone,
+          status: finalSession.status === 'resolved' ? 'resolved' : 'open',
+          lastMessage: finalSession.lastMessage,
+          unreadAdmin: finalSession.unreadAdmin,
+          updatedAt: finalSession.updatedAt ? finalSession.updatedAt.toISOString() : null,
+          createdAt: finalSession.createdAt ? finalSession.createdAt.toISOString() : null,
+        },
+        messages: msgRows.map((m) => ({
+          id: m.id,
+          sessionId: m.sessionId,
+          senderRole: m.senderRole === 'admin' ? ('admin' as const) : ('customer' as const),
+          messageText: m.messageText,
+          createdAt: m.createdAt ? m.createdAt.toISOString() : null,
+        })),
+      });
+    } catch (error) {
+      console.error('Admin chat messages fetch failed:', error);
+      res.status(500).json({ error: 'Unable to load conversation messages.' });
+    }
+  },
+);
+
+app.post(
+  '/api/admin/chat/sessions/:id/reply',
+  requireAdmin,
+  async (req: AuthRequest, res: Response) => {
+    const idParsed = uuidParamSchema.safeParse(req.params['id']);
+    if (!idParsed.success) {
+      res.status(400).json({ error: 'Invalid chat session ID.' });
+      return;
+    }
+    const parsed = chatMessageBodySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid reply.' });
+      return;
+    }
+    const sessionId = idParsed.data;
+    const { messageText } = parsed.data;
+    const nowIso = new Date().toISOString();
+
+    try {
+      const sbAdmin = await resolveSupabaseAdminClient();
+      if (sbAdmin) {
+        const { data: sessionRow, error: sessError } = await sbAdmin
+          .from('chat_sessions')
+          .select('id')
+          .eq('id', sessionId)
+          .maybeSingle();
+        if (sessError) {
+          if (isMissingChatTableError(sessError)) {
+            res.status(409).json({
+              error: 'Live chat tables are not set up yet. Run the chat SQL setup in Supabase.',
+            });
+            return;
+          }
+          throw sessError;
+        }
+        if (!sessionRow) {
+          res.status(404).json({ error: 'Chat session not found.' });
+          return;
+        }
+
+        const { data: msgRow, error: msgError } = await sbAdmin
+          .from('chat_messages')
+          .insert({
+            session_id: sessionId,
+            sender_role: 'admin',
+            message_text: messageText,
+          })
+          .select('*')
+          .single();
+        if (msgError) throw msgError;
+
+        const { data: updatedSession, error: updError } = await sbAdmin
+          .from('chat_sessions')
+          .update({
+            last_message: messageText,
+            unread_admin: 0,
+            updated_at: nowIso,
+          })
+          .eq('id', sessionId)
+          .select('*')
+          .single();
+        if (updError) throw updError;
+
+        res.status(201).json({
+          message: serializeSupabaseChatMessage(msgRow as SupabaseChatMessageRow),
+          session: serializeSupabaseChatSession(updatedSession as SupabaseChatSessionRow),
+        });
+        return;
+      }
+
+      const [sessionRow] = await db
+        .select({ id: chatSessions.id })
+        .from(chatSessions)
+        .where(eq(chatSessions.id, sessionId));
+      if (!sessionRow) {
+        res.status(404).json({ error: 'Chat session not found.' });
+        return;
+      }
+
+      const [msgRow] = await db
+        .insert(chatMessages)
+        .values({
+          sessionId,
+          senderRole: 'admin',
+          messageText,
+        })
+        .returning();
+
+      const [updatedSession] = await db
+        .update(chatSessions)
+        .set({
+          lastMessage: messageText,
+          unreadAdmin: 0,
+          updatedAt: new Date(),
+        })
+        .where(eq(chatSessions.id, sessionId))
+        .returning();
+
+      res.status(201).json({
+        message: {
+          id: msgRow!.id,
+          sessionId: msgRow!.sessionId,
+          senderRole: 'admin' as const,
+          messageText: msgRow!.messageText,
+          createdAt: msgRow!.createdAt ? msgRow!.createdAt.toISOString() : null,
+        },
+        session: {
+          id: updatedSession!.id,
+          customerName: updatedSession!.customerName,
+          customerPhone: updatedSession!.customerPhone,
+          status: updatedSession!.status === 'resolved' ? 'resolved' : 'open',
+          lastMessage: updatedSession!.lastMessage,
+          unreadAdmin: updatedSession!.unreadAdmin,
+          updatedAt: updatedSession!.updatedAt ? updatedSession!.updatedAt.toISOString() : null,
+          createdAt: updatedSession!.createdAt ? updatedSession!.createdAt.toISOString() : null,
+        },
+      });
+    } catch (error) {
+      console.error('Admin chat reply failed:', error);
+      res.status(500).json({ error: 'Unable to send reply right now.' });
+    }
+  },
+);
+
+app.patch(
+  '/api/admin/chat/sessions/:id',
+  requireAdmin,
+  async (req: AuthRequest, res: Response) => {
+    const idParsed = uuidParamSchema.safeParse(req.params['id']);
+    if (!idParsed.success) {
+      res.status(400).json({ error: 'Invalid chat session ID.' });
+      return;
+    }
+    const parsed = updateChatSessionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid chat update payload.' });
+      return;
+    }
+    const sessionId = idParsed.data;
+    const { status, clearUnread } = parsed.data;
+    if (status === undefined && clearUnread === undefined) {
+      res.status(400).json({ error: 'No chat updates provided.' });
+      return;
+    }
+
+    try {
+      const sbAdmin = await resolveSupabaseAdminClient();
+      if (sbAdmin) {
+        const patch: Record<string, unknown> = {};
+        if (status !== undefined) patch['status'] = status;
+        if (clearUnread) patch['unread_admin'] = 0;
+        const { data: updated, error } = await sbAdmin
+          .from('chat_sessions')
+          .update(patch)
+          .eq('id', sessionId)
+          .select('*')
+          .maybeSingle();
+        if (error) {
+          if (isMissingChatTableError(error)) {
+            res.status(409).json({
+              error: 'Live chat tables are not set up yet. Run the chat SQL setup in Supabase.',
+            });
+            return;
+          }
+          throw error;
+        }
+        if (!updated) {
+          res.status(404).json({ error: 'Chat session not found.' });
+          return;
+        }
+        res.json({ session: serializeSupabaseChatSession(updated as SupabaseChatSessionRow) });
+        return;
+      }
+
+      const dbPatch: Partial<typeof chatSessions.$inferInsert> = {};
+      if (status !== undefined) dbPatch.status = status;
+      if (clearUnread) dbPatch.unreadAdmin = 0;
+      const [updated] = await db
+        .update(chatSessions)
+        .set(dbPatch)
+        .where(eq(chatSessions.id, sessionId))
+        .returning();
+      if (!updated) {
+        res.status(404).json({ error: 'Chat session not found.' });
+        return;
+      }
+      res.json({
+        session: {
+          id: updated.id,
+          customerName: updated.customerName,
+          customerPhone: updated.customerPhone,
+          status: updated.status === 'resolved' ? 'resolved' : 'open',
+          lastMessage: updated.lastMessage,
+          unreadAdmin: updated.unreadAdmin,
+          updatedAt: updated.updatedAt ? updated.updatedAt.toISOString() : null,
+          createdAt: updated.createdAt ? updated.createdAt.toISOString() : null,
+        },
+      });
+    } catch (error) {
+      console.error('Admin chat session update failed:', error);
+      res.status(500).json({ error: 'Unable to update chat session.' });
+    }
+  },
+);
 
 app.get('/api/admin/products', requireAdmin, async (_req: AuthRequest, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
