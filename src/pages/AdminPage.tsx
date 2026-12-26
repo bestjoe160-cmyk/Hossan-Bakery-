@@ -17,6 +17,7 @@ import {
   Printer,
   Archive,
   RotateCcw,
+  Download,
 } from 'lucide-react';
 import { ProductImage } from '../components/ProductImage';
 import { PrintableReceipt } from '../components/PrintableReceipt';
@@ -27,6 +28,13 @@ import {
   ORDER_STATUS_STEPS,
 } from '../lib/constants';
 import { buildWhatsAppLink, formatNaira, formatShortDate } from '../lib/format';
+import {
+  SALES_DATE_RANGE_OPTIONS,
+  buildCustomerStatusWhatsAppUrl,
+  downloadSalesReportCsv,
+  filterOrdersByDateRange,
+  type SalesDateRange,
+} from '../lib/adminOrderTools';
 import type {
   AdminOverview,
   CakeInquiryRecord,
@@ -104,6 +112,7 @@ export function AdminPage() {
   const [clearScope, setClearScope] = useState<'archived' | 'all' | null>(null);
   const [clearConfirmed, setClearConfirmed] = useState(false);
   const [clearingOrders, setClearingOrders] = useState(false);
+  const [dateRange, setDateRange] = useState<SalesDateRange>('all');
 
   const handleUnauthorized = useCallback(() => {
     setSessionToken(null);
@@ -771,7 +780,17 @@ export function AdminPage() {
 
   const activeOrders = orders.filter((o) => !o.archived);
   const archivedOrders = orders.filter((o) => Boolean(o.archived));
-  const visibleOrders = orderView === 'active' ? activeOrders : archivedOrders;
+  const tabOrders = orderView === 'active' ? activeOrders : archivedOrders;
+  const visibleOrders = filterOrdersByDateRange(tabOrders, dateRange);
+
+  const handleExportSalesCsv = () => {
+    if (visibleOrders.length === 0) {
+      showToast('No orders match the selected date range to export.', 'error');
+      return;
+    }
+    const filename = downloadSalesReportCsv(visibleOrders);
+    showToast(`Downloaded ${filename} (${visibleOrders.length} order${visibleOrders.length === 1 ? '' : 's'}).`);
+  };
 
   const tabs: Array<{ id: AdminTab; label: string; icon: typeof Package }> = [
     { id: 'orders', label: 'Orders & Tracking', icon: Package },
@@ -838,8 +857,8 @@ export function AdminPage() {
             <div>
               <h2 className="font-display text-base font-bold text-[#282828]">
                 {orderView === 'active'
-                  ? `Active Orders (${activeOrders.length})`
-                  : `Archived Orders (${archivedOrders.length})`}
+                  ? `Active Orders (${visibleOrders.length}${dateRange !== 'all' ? ` of ${activeOrders.length}` : ''})`
+                  : `Archived Orders (${visibleOrders.length}${dateRange !== 'all' ? ` of ${archivedOrders.length}` : ''})`}
               </h2>
               {orderView === 'archived' && (
                 <p className="mt-0.5 text-xs text-neutral-500">
@@ -907,14 +926,193 @@ export function AdminPage() {
             </div>
           </div>
 
+          {/* Date-Range Filter & Accountant CSV Export Bar */}
+          <div className="flex flex-col gap-3 border-b border-neutral-100 bg-neutral-50/70 px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div
+              role="group"
+              aria-label="Filter orders by date range"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              {SALES_DATE_RANGE_OPTIONS.map((option) => {
+                const isSelected = dateRange === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => setDateRange(option.id)}
+                    className={`h-8 rounded-md px-3 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      isSelected
+                        ? 'bg-[#282828] text-white shadow-sm'
+                        : 'border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-100'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleExportSalesCsv}
+              disabled={visibleOrders.length === 0}
+              className="inline-flex h-9 w-full sm:w-auto items-center justify-center gap-2 rounded-md border border-[#F68B1E]/40 bg-white px-3.5 text-xs font-semibold text-[#282828] shadow-sm hover:border-[#F68B1E] hover:bg-orange-50/70 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Download className="h-3.5 w-3.5 text-[#F68B1E]" />
+              <span>Download Sales Report (CSV)</span>
+            </button>
+          </div>
+
           {visibleOrders.length === 0 ? (
             <div className="px-5 py-12 text-center text-sm text-neutral-500">
-              {orderView === 'active'
-                ? 'No active customer orders right now.'
-                : 'No archived orders yet.'}
+              {dateRange !== 'all'
+                ? 'No orders found for the selected date range.'
+                : orderView === 'active'
+                  ? 'No active customer orders right now.'
+                  : 'No archived orders yet.'}
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <>
+            {/* Mobile Card View */}
+            <div className="divide-y divide-neutral-100 md:hidden">
+              {visibleOrders.map((ord) => (
+                <div
+                  key={ord.id}
+                  className={`space-y-3 p-4 ${ord.archived ? 'bg-neutral-50/60' : 'bg-white'}`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="font-bold text-sm text-[#282828] tabular-nums">
+                        {ord.trackingId}
+                      </p>
+                      <p className="text-[11px] text-neutral-500">
+                        {formatShortDate(ord.createdAt)}
+                      </p>
+                      {ord.archived && (
+                        <p className="mt-0.5 text-[11px] font-medium text-neutral-500">
+                          Archived{ord.archivedAt ? ` ${formatShortDate(ord.archivedAt)}` : ''}
+                        </p>
+                      )}
+                    </div>
+                    <p className="font-bold text-sm text-[#282828] tabular-nums">
+                      {formatNaira(ord.totalNgn)}
+                    </p>
+                  </div>
+
+                  <div className="space-y-0.5 text-xs">
+                    <p className="font-semibold text-[#282828]">{ord.customerName}</p>
+                    <p className="text-neutral-600 tabular-nums">{ord.customerPhone}</p>
+                    <p className="text-neutral-500">
+                      {ord.deliveryAddress || 'Auchi Store Pickup'}
+                    </p>
+                  </div>
+
+                  <div className="rounded-md bg-neutral-50 px-3 py-2 text-xs text-[#282828]">
+                    <p>{ord.items.map((i) => `${i.name} ×${i.quantity}`).join(', ')}</p>
+                    {ord.giftNote && (
+                      <p className="mt-1 text-[11px] text-[#E0760C] font-medium">
+                        Gift Note: {ord.giftNote}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="space-y-1 text-[11px] font-medium text-neutral-500">
+                      <span>Payment</span>
+                      <select
+                        aria-label={`Payment status for ${ord.trackingId}`}
+                        value={ord.paymentStatus}
+                        onChange={(e) =>
+                          handleUpdateOrder(ord.id, { paymentStatus: e.target.value })
+                        }
+                        className="h-9 w-full rounded border border-neutral-300 bg-white px-2 text-xs font-medium text-[#282828] focus:border-[#F68B1E] focus:outline-none"
+                      >
+                        <option value="Paid">Paid</option>
+                        <option value="Pending WhatsApp Confirmation">Pending WhatsApp</option>
+                        <option value="Awaiting Transfer">Awaiting Transfer</option>
+                        <option value="Awaiting Payment">Awaiting Payment</option>
+                      </select>
+                    </label>
+                    <label className="space-y-1 text-[11px] font-medium text-neutral-500">
+                      <span>Order Status</span>
+                      <select
+                        aria-label={`Tracking status for ${ord.trackingId}`}
+                        value={ord.trackingStatus}
+                        onChange={(e) =>
+                          handleUpdateOrder(ord.id, { trackingStatus: e.target.value })
+                        }
+                        className="h-9 w-full rounded border border-neutral-300 bg-white px-2 text-xs font-semibold text-[#282828] focus:border-[#F68B1E] focus:outline-none"
+                      >
+                        {ORDER_STATUS_STEPS.map((step) => (
+                          <option key={step} value={step}>
+                            {step}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <a
+                      href={buildCustomerStatusWhatsAppUrl(ord)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label={`Notify ${ord.customerName} on WhatsApp for order ${ord.trackingId}`}
+                      className="inline-flex h-9 flex-1 min-w-[140px] items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors whitespace-nowrap"
+                    >
+                      <MessageCircle className="h-3.5 w-3.5" />
+                      <span>Notify Customer</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => setReceiptOrder(ord)}
+                      aria-label={`Print receipt for ${ord.trackingId}`}
+                      className="inline-flex h-9 items-center gap-1 rounded-md border border-neutral-300 bg-white px-3 text-xs font-semibold text-[#282828] hover:bg-neutral-100 cursor-pointer"
+                    >
+                      <Printer className="h-3.5 w-3.5" />
+                      <span>Receipt</span>
+                    </button>
+                    {ord.archived ? (
+                      <button
+                        type="button"
+                        disabled={archivingId === ord.id}
+                        onClick={() => void handleRestoreOrder(ord)}
+                        aria-label={`Restore order ${ord.trackingId}`}
+                        className="inline-flex h-9 items-center gap-1 rounded-md border border-neutral-300 bg-white px-3 text-xs font-semibold text-[#282828] hover:bg-neutral-100 disabled:opacity-50 cursor-pointer"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span>{archivingId === ord.id ? 'Restoring...' : 'Restore'}</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={archivingId === ord.id}
+                        onClick={() => setArchiveTarget(ord)}
+                        aria-label={`Archive order ${ord.trackingId}`}
+                        className="inline-flex h-9 items-center gap-1 rounded-md border border-neutral-300 bg-white px-3 text-xs font-semibold text-neutral-700 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Archive className="h-3.5 w-3.5" />
+                        <span>Archive</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={deletingOrderId === ord.id}
+                      onClick={() => setDeleteTarget(ord)}
+                      aria-label={`Permanently delete order ${ord.trackingId}`}
+                      className="inline-flex h-9 items-center gap-1 rounded-md border border-red-200 bg-white px-3 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Delete</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop Table View */}
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead className="bg-neutral-50 text-xs font-semibold text-neutral-600 border-b border-neutral-200">
                   <tr>
@@ -1007,16 +1205,14 @@ export function AdminPage() {
                             <span>Receipt</span>
                           </button>
                           <a
-                            href={buildWhatsAppLink(
-                              ord.customerPhone,
-                              `Hello ${ord.customerName}, update on your Hosanna Bakery order ${ord.trackingId}: status is now "${ord.trackingStatus}".`,
-                            )}
+                            href={buildCustomerStatusWhatsAppUrl(ord)}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex h-8 items-center gap-1 rounded-md bg-emerald-700 px-2.5 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                            aria-label={`Notify ${ord.customerName} on WhatsApp for order ${ord.trackingId}`}
+                            className="inline-flex h-8 items-center gap-1 rounded-md bg-emerald-600 px-2.5 text-[11px] font-semibold text-white hover:bg-emerald-700 transition-colors"
                           >
                             <MessageCircle className="h-3.5 w-3.5" />
-                            <span>WhatsApp</span>
+                            <span>Notify Customer</span>
                           </a>
                           {ord.archived ? (
                             <button
@@ -1058,6 +1254,7 @@ export function AdminPage() {
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </section>
       )}
