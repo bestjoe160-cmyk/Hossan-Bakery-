@@ -313,7 +313,7 @@ export function HomePage() {
             rel="noopener noreferrer"
             className="flex flex-1 items-center gap-3.5 rounded-lg bg-white p-4 shadow-sm hover:shadow-md transition-all"
           >
-            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-emerald-700">
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-orange-50 text-[#F68B1E]">
               <MessageCircle className="h-5 w-5" />
             </span>
             <div className="min-w-0">

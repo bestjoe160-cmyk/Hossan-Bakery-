@@ -524,7 +524,7 @@ export function WhatsAppWidget() {
                   href={fallbackWhatsAppHref}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#128C7E] hover:underline"
+                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#E0760C] hover:underline"
                 >
                   <MessageCircle className="h-3.5 w-3.5" />
                   <span>Prefer WhatsApp? Chat there instead</span>
@@ -600,7 +600,7 @@ export function WhatsAppWidget() {
                       href={fallbackWhatsAppHref}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex h-9 sm:h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-[#25D366] px-3 text-[11px] font-semibold text-white hover:bg-[#1EB958] transition-colors"
+                      className="inline-flex h-9 sm:h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-[#F68B1E] px-3 text-[11px] font-semibold text-white hover:bg-[#E0760C] transition-colors"
                     >
                       <MessageCircle className="h-3.5 w-3.5" />
                       <span>Continue on WhatsApp</span>
@@ -657,24 +657,35 @@ export function WhatsAppWidget() {
           </button>
         )}
 
-        <button
-          type="button"
-          onClick={() => setOpen((prev) => !prev)}
-          aria-expanded={open}
-          aria-label={open ? 'Close live chat' : 'Open live chat support'}
-          className="relative flex h-13 w-13 sm:h-14 sm:w-14 items-center justify-center rounded-full bg-[#F68B1E] text-white shadow-lg ring-4 ring-white/90 hover:bg-[#E0760C] hover:scale-105 hover:-translate-y-0.5 active:scale-95 transition-all duration-200 cursor-pointer"
-        >
-          {unreadReplies > 0 && !open && (
-            <span className="absolute -right-0.5 -top-0.5 inline-flex min-w-[20px] h-[20px] items-center justify-center rounded-full bg-[#282828] px-1 text-[10px] font-bold text-white ring-2 ring-white tabular-nums">
-              {unreadReplies}
-            </span>
+        <div className="relative flex items-center justify-center">
+          {!open && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 rounded-full bg-[#F68B1E]/60 animate-ping"
+            />
           )}
-          {open ? (
-            <X className="h-6 w-6" />
-          ) : (
-            <MessageCircle className="h-6 w-6 sm:h-7 sm:w-7" strokeWidth={2.2} />
-          )}
-        </button>
+          <button
+            type="button"
+            onClick={() => setOpen((prev) => !prev)}
+            aria-expanded={open}
+            aria-label={open ? 'Close live chat' : 'Open live chat support'}
+            className="relative flex h-13 w-13 sm:h-14 sm:w-14 items-center justify-center rounded-full bg-[#F68B1E] text-white shadow-lg ring-4 ring-white/90 hover:bg-[#E0760C] hover:scale-105 hover:-translate-y-0.5 active:scale-95 transition-all duration-200 cursor-pointer"
+          >
+            {unreadReplies > 0 && !open && (
+              <span className="absolute -right-0.5 -top-0.5 inline-flex min-w-[20px] h-[20px] items-center justify-center rounded-full bg-[#282828] px-1 text-[10px] font-bold text-white ring-2 ring-white tabular-nums">
+                {unreadReplies}
+              </span>
+            )}
+            {open ? (
+              <X className="h-6 w-6" />
+            ) : (
+              <MessageCircle
+                className="h-6 w-6 sm:h-7 sm:w-7 animate-pulse"
+                strokeWidth={2.2}
+              />
+            )}
+          </button>
+        </div>
       </div>
     </div>
   );
