@@ -81,40 +81,41 @@ export function ProductCard({ product }: ProductCardProps) {
         </Link>
 
         <div className="mt-auto pt-3 space-y-2.5">
-          <div className="flex items-baseline gap-2">
-            <span className="text-[15px] font-bold text-[#282828] tabular-nums">
-              {formatNaira(product.priceNgn)}
-            </span>
-            {product.comparePriceNgn && product.comparePriceNgn > product.priceNgn && (
-              <span className="text-xs text-neutral-400 line-through tabular-nums">
-                {formatNaira(product.comparePriceNgn)}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-col leading-tight">
+              <span className="text-[15px] font-bold text-[#282828] tabular-nums">
+                {formatNaira(product.priceNgn)}
               </span>
-            )}
-          </div>
+              {product.comparePriceNgn && product.comparePriceNgn > product.priceNgn && (
+                <span className="text-xs text-neutral-400 line-through tabular-nums">
+                  {formatNaira(product.comparePriceNgn)}
+                </span>
+              )}
+            </div>
 
-          <QuantityStepper
-            fullWidth
-            value={displayQty}
-            onDecrement={() => {
-              if (!isAvailable) return;
-              if (inCartQty > 0) {
-                updateCartQty(product.id, inCartQty - 1, product.stockCount);
-              } else {
-                setPendingQty((q) => Math.max(1, q - 1));
-              }
-            }}
-            onIncrement={() => {
-              if (!isAvailable) return;
-              if (inCartQty > 0) {
-                updateCartQty(product.id, inCartQty + 1, product.stockCount);
-              } else {
-                setPendingQty((q) => Math.min(maxStock, q + 1));
-              }
-            }}
-            disableDecrement={!isAvailable || (inCartQty === 0 && displayQty <= 1)}
-            disableIncrement={!isAvailable || displayQty >= maxStock}
-            itemLabel={product.name}
-          />
+            <QuantityStepper
+              value={displayQty}
+              onDecrement={() => {
+                if (!isAvailable) return;
+                if (inCartQty > 0) {
+                  updateCartQty(product.id, inCartQty - 1, product.stockCount);
+                } else {
+                  setPendingQty((q) => Math.max(1, q - 1));
+                }
+              }}
+              onIncrement={() => {
+                if (!isAvailable) return;
+                if (inCartQty > 0) {
+                  updateCartQty(product.id, inCartQty + 1, product.stockCount);
+                } else {
+                  setPendingQty((q) => Math.min(maxStock, q + 1));
+                }
+              }}
+              disableDecrement={!isAvailable || (inCartQty === 0 && displayQty <= 1)}
+              disableIncrement={!isAvailable || displayQty >= maxStock}
+              itemLabel={product.name}
+            />
+          </div>
 
           {inCartQty > 0 ? (
             <button
