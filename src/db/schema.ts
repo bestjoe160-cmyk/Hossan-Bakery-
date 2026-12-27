@@ -34,6 +34,8 @@ export const products = pgTable('products', {
   deliveryEstimate: text('delivery_estimate')
     .notNull()
     .default('Same-day Auchi dispatch | 1–3 days interstate'),
+  isPerishable: boolean('is_perishable').notNull().default(false),
+  deliveryZone: text('delivery_zone').notNull().default('worldwide'),
   createdAt: timestamp('created_at').defaultNow(),
 });
 

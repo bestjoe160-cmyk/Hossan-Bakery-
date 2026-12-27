@@ -47,6 +47,7 @@ import type {
   ChatSessionRecord,
   OrderRecord,
   Product,
+  DeliveryZone,
 } from '../lib/types';
 
 type AdminTab = 'orders' | 'support' | 'feedback' | 'cakes' | 'products' | 'overview';
@@ -64,6 +65,8 @@ interface ProductFormState {
   featured: boolean;
   isFlashSale: boolean;
   stockCount: string;
+  isPerishable: boolean;
+  deliveryZone: DeliveryZone;
 }
 
 const EMPTY_FORM: ProductFormState = {
@@ -79,6 +82,8 @@ const EMPTY_FORM: ProductFormState = {
   featured: true,
   isFlashSale: false,
   stockCount: '20',
+  isPerishable: false,
+  deliveryZone: 'worldwide',
 };
 
 export function AdminPage() {
@@ -160,6 +165,11 @@ export function AdminPage() {
       featured: prod.featured,
       isFlashSale: prod.isFlashSale,
       stockCount: String(prod.stockCount ?? 20),
+      isPerishable: Boolean(prod.isPerishable),
+      deliveryZone:
+        prod.deliveryZone === 'auchi_only' || prod.deliveryZone === 'edo_state'
+          ? prod.deliveryZone
+          : 'worldwide',
     });
     setFormError('');
     setUploadError('');
@@ -797,6 +807,8 @@ export function AdminPage() {
         featured: form.featured,
         isFlashSale: form.isFlashSale,
         stockCount: Math.max(0, Math.round(Number(form.stockCount) || 0)),
+        isPerishable: form.isPerishable,
+        deliveryZone: form.deliveryZone,
       };
       const isEdit = form.id !== null;
       const res = await adminFetch(
@@ -1580,7 +1592,20 @@ export function AdminPage() {
                       </div>
                     </td>
                     <td className="px-4 py-3 text-xs text-neutral-600 whitespace-nowrap">
-                      {prod.category}
+                      <div>{prod.category}</div>
+                      {(prod.deliveryZone === 'auchi_only' ||
+                        prod.deliveryZone === 'edo_state' ||
+                        prod.isPerishable) && (
+                        <span
+                          className={`mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                            prod.deliveryZone === 'auchi_only'
+                              ? 'bg-red-50 text-red-700'
+                              : 'bg-orange-50 text-[#B45309]'
+                          }`}
+                        >
+                          {prod.deliveryZone === 'auchi_only' ? 'Auchi Only' : 'Edo State Only'}
+                        </span>
+                      )}
                     </td>
                     <td className="px-4 py-3 whitespace-nowrap">
                       <span className="font-semibold text-[#282828] tabular-nums">
@@ -1854,6 +1879,55 @@ export function AdminPage() {
                 />
                 <span>Today&apos;s Fresh Bakes Shelf</span>
               </label>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 rounded-lg border border-orange-100 bg-orange-50/40 p-3 sm:grid-cols-2">
+              <label className="inline-flex items-start gap-2 text-xs text-[#282828] cursor-pointer sm:pt-5">
+                <input
+                  type="checkbox"
+                  checked={form.isPerishable}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setForm({
+                      ...form,
+                      isPerishable: checked,
+                      deliveryZone: checked
+                        ? form.deliveryZone === 'worldwide'
+                          ? 'edo_state'
+                          : form.deliveryZone
+                        : 'worldwide',
+                    });
+                  }}
+                  className="mt-0.5 accent-[#F68B1E]"
+                />
+                <span>
+                  <span className="font-semibold">Perishable bakery item</span>
+                  <span className="block text-[11px] text-neutral-500">
+                    Restricts shipping to Edo State or Auchi local delivery
+                  </span>
+                </span>
+              </label>
+              <div>
+                <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                  Delivery Zone
+                </label>
+                <select
+                  value={form.deliveryZone}
+                  onChange={(e) => {
+                    const zone = e.target.value as DeliveryZone;
+                    setForm({
+                      ...form,
+                      deliveryZone: zone,
+                      isPerishable: zone === 'auchi_only' || zone === 'edo_state',
+                    });
+                  }}
+                  className="h-9 w-full rounded-md border border-neutral-300 bg-white px-2.5 text-xs font-medium text-[#282828] focus:border-[#F68B1E] focus:outline-none"
+                >
+                  <option value="worldwide">Worldwide / Nationwide</option>
+                  <option value="edo_state">Edo State Only</option>
+                  <option value="auchi_only">Auchi Only (Pickup or Local Dispatch)</option>
+                </select>
+              </div>
             </div>
 
             <div className="flex items-center gap-3 border-t border-neutral-100 pt-3">

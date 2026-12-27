@@ -1,3 +1,5 @@
+export type DeliveryZone = 'auchi_only' | 'edo_state' | 'worldwide';
+
 export interface Product {
   id: number;
   slug: string;
@@ -14,6 +16,8 @@ export interface Product {
   isFlashSale: boolean;
   stockCount: number;
   deliveryEstimate: string;
+  isPerishable?: boolean;
+  deliveryZone?: DeliveryZone;
   createdAt?: string | null;
 }
 
@@ -26,6 +30,8 @@ export interface CartItem {
   imageUrl: string;
   quantity: number;
   maxStock?: number;
+  isPerishable?: boolean;
+  deliveryZone?: DeliveryZone;
 }
 
 export interface OrderItemSummary {

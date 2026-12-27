@@ -116,6 +116,35 @@ async function ensureProductsSeeded(): Promise<void> {
   return seedPromise;
 }
 
+function normalizeDeliveryZone(raw?: string | null): 'auchi_only' | 'edo_state' | 'worldwide' {
+  if (raw === 'auchi_only' || raw === 'edo_state') return raw;
+  return 'worldwide';
+}
+
+function isMissingDeliveryZoneColumnError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const rec = error as { code?: unknown; message?: unknown };
+  const code = String(rec.code || '');
+  const message = String(rec.message || '').toLowerCase();
+  if (code !== '42703' && code !== 'PGRST204' && !message.includes('column')) return false;
+  return message.includes('is_perishable') || message.includes('delivery_zone');
+}
+
+function getDeliveryZoneConstraintMessage(error: unknown): string | null {
+  if (!error || typeof error !== 'object') return null;
+  const rec = error as { code?: unknown; message?: unknown };
+  const code = String(rec.code || '');
+  const message = String(rec.message || '').trim();
+  const lower = message.toLowerCase();
+  if (
+    code === '23514' &&
+    (lower.includes('perishable') || lower.includes('edo state') || lower.includes('auchi'))
+  ) {
+    return message;
+  }
+  return null;
+}
+
 function serializeProduct(row: ProductRow) {
   let galleryUrls: string[] = [];
   try {
@@ -145,6 +174,8 @@ function serializeProduct(row: ProductRow) {
     isFlashSale: row.isFlashSale,
     stockCount: row.stockCount,
     deliveryEstimate: row.deliveryEstimate,
+    isPerishable: Boolean(row.isPerishable),
+    deliveryZone: normalizeDeliveryZone(row.deliveryZone),
     createdAt: row.createdAt ? row.createdAt.toISOString() : null,
   };
 }
@@ -567,6 +598,8 @@ app.post('/api/orders', async (req: Request, res: Response) => {
       imageUrl: string;
     }> = [];
     let subtotalNgn = 0;
+    let hasPerishableItem = false;
+    let hasAuchiOnlyItem = false;
 
     for (const item of input.items) {
       let prod: {
@@ -575,21 +608,45 @@ app.post('/api/orders', async (req: Request, res: Response) => {
         priceNgn: number;
         inStock: boolean;
         imageUrl: string;
+        isPerishable: boolean;
+        deliveryZone: 'auchi_only' | 'edo_state' | 'worldwide';
       } | null = null;
 
       if (sbRead) {
-        const { data: sbProd, error: sbErr } = await sbRead
+        let sbRes: {
+          data: {
+            id: number;
+            name: string;
+            price_ngn: number;
+            in_stock: boolean;
+            image_url: string;
+            is_perishable?: boolean | null;
+            delivery_zone?: string | null;
+          } | null;
+          error: { code?: string; message?: string } | null;
+        } = await sbRead
           .from('products')
-          .select('id,name,price_ngn,in_stock,image_url')
+          .select('id,name,price_ngn,in_stock,image_url,is_perishable,delivery_zone')
           .eq('id', item.productId)
           .maybeSingle();
-        if (!sbErr && sbProd) {
+
+        if (sbRes.error && isMissingDeliveryZoneColumnError(sbRes.error)) {
+          sbRes = await sbRead
+            .from('products')
+            .select('id,name,price_ngn,in_stock,image_url')
+            .eq('id', item.productId)
+            .maybeSingle();
+        }
+
+        if (!sbRes.error && sbRes.data) {
           prod = {
-            id: sbProd.id,
-            name: sbProd.name,
-            priceNgn: sbProd.price_ngn,
-            inStock: sbProd.in_stock,
-            imageUrl: sbProd.image_url,
+            id: sbRes.data.id,
+            name: sbRes.data.name,
+            priceNgn: sbRes.data.price_ngn,
+            inStock: sbRes.data.in_stock,
+            imageUrl: sbRes.data.image_url,
+            isPerishable: Boolean(sbRes.data.is_perishable),
+            deliveryZone: normalizeDeliveryZone(sbRes.data.delivery_zone),
           };
         }
       }
@@ -608,6 +665,8 @@ app.post('/api/orders', async (req: Request, res: Response) => {
             priceNgn: dbProd.priceNgn,
             inStock: dbProd.inStock,
             imageUrl: dbProd.imageUrl,
+            isPerishable: Boolean(dbProd.isPerishable),
+            deliveryZone: normalizeDeliveryZone(dbProd.deliveryZone),
           };
         }
       }
@@ -621,6 +680,13 @@ app.post('/api/orders', async (req: Request, res: Response) => {
         return;
       }
 
+      if (prod.deliveryZone === 'auchi_only') {
+        hasAuchiOnlyItem = true;
+      }
+      if (prod.isPerishable || prod.deliveryZone === 'edo_state' || prod.deliveryZone === 'auchi_only') {
+        hasPerishableItem = true;
+      }
+
       const lineTotal = prod.priceNgn * item.quantity;
       subtotalNgn += lineTotal;
       itemSummaries.push({
@@ -630,6 +696,23 @@ app.post('/api/orders', async (req: Request, res: Response) => {
         quantity: item.quantity,
         imageUrl: prod.imageUrl,
       });
+    }
+
+    // Mirror the PostgreSQL delivery-zone trigger so customers get clear 400 feedback
+    if (input.deliveryMethod === 'interstate') {
+      if (hasAuchiOnlyItem) {
+        res.status(400).json({
+          error:
+            'Some items in your cart are restricted to Auchi pickup or local Auchi dispatch only.',
+        });
+        return;
+      }
+      if (hasPerishableItem && !/\bedo\b/i.test(input.deliveryAddress)) {
+        res.status(400).json({
+          error: 'Perishable bakery items can only be delivered within Edo State.',
+        });
+        return;
+      }
     }
 
     const deliveryFeeNgn = DELIVERY_FEES[input.deliveryMethod] ?? 1500;
@@ -720,6 +803,11 @@ app.post('/api/orders', async (req: Request, res: Response) => {
 
     res.status(201).json({ order: serializeOrder(created!) });
   } catch (error) {
+    const zoneViolation = getDeliveryZoneConstraintMessage(error);
+    if (zoneViolation) {
+      res.status(400).json({ error: zoneViolation });
+      return;
+    }
     console.error('Failed to create order:', error);
     res.status(500).json({ error: 'Could not place your order right now. Please try again.' });
   }
@@ -2999,6 +3087,8 @@ const productWriteSchema = z.object({
     .trim()
     .max(120)
     .default('Same-day Auchi dispatch | 1–3 days interstate'),
+  isPerishable: z.boolean().default(false),
+  deliveryZone: z.enum(['auchi_only', 'edo_state', 'worldwide']).default('worldwide'),
 });
 
 app.post('/api/admin/products', requireAdmin, async (req: AuthRequest, res: Response) => {
@@ -3013,26 +3103,43 @@ app.post('/api/admin/products', requireAdmin, async (req: AuthRequest, res: Resp
     const slug = slugify(d.name);
     const sbAdmin = await resolveSupabaseAdminClient();
     if (sbAdmin) {
-      const { data: created, error } = await sbAdmin
+      const baseInsert: Record<string, unknown> = {
+        slug,
+        name: d.name,
+        category: d.category,
+        description: d.description,
+        price_ngn: d.priceNgn,
+        compare_price_ngn: d.comparePriceNgn ?? null,
+        image_url: d.imageUrl,
+        gallery_urls: JSON.stringify([d.imageUrl]),
+        badge: d.badge || null,
+        in_stock: d.inStock,
+        featured: d.featured,
+        is_flash_sale: d.isFlashSale,
+        stock_count: d.stockCount,
+        delivery_estimate: d.deliveryEstimate,
+      };
+
+      let { data: created, error } = await sbAdmin
         .from('products')
         .insert({
-          slug,
-          name: d.name,
-          category: d.category,
-          description: d.description,
-          price_ngn: d.priceNgn,
-          compare_price_ngn: d.comparePriceNgn ?? null,
-          image_url: d.imageUrl,
-          gallery_urls: JSON.stringify([d.imageUrl]),
-          badge: d.badge || null,
-          in_stock: d.inStock,
-          featured: d.featured,
-          is_flash_sale: d.isFlashSale,
-          stock_count: d.stockCount,
-          delivery_estimate: d.deliveryEstimate,
+          ...baseInsert,
+          is_perishable: d.isPerishable,
+          delivery_zone: d.deliveryZone,
         })
         .select('*')
         .single();
+
+      if (error && isMissingDeliveryZoneColumnError(error)) {
+        const retry = await sbAdmin
+          .from('products')
+          .insert(baseInsert)
+          .select('*')
+          .single();
+        created = retry.data;
+        error = retry.error;
+      }
+
       if (error || !created) throw error || new Error('Product create failed.');
       res.status(201).json({ product: serializeSupabaseProduct(created as SupabaseProductRow) });
       return;
@@ -3055,6 +3162,8 @@ app.post('/api/admin/products', requireAdmin, async (req: AuthRequest, res: Resp
         isFlashSale: d.isFlashSale,
         stockCount: d.stockCount,
         deliveryEstimate: d.deliveryEstimate,
+        isPerishable: d.isPerishable,
+        deliveryZone: d.deliveryZone,
       })
       .returning();
 
@@ -3097,13 +3206,37 @@ app.patch('/api/admin/products/:id', requireAdmin, async (req: AuthRequest, res:
       if (d.isFlashSale !== undefined) patch['is_flash_sale'] = d.isFlashSale;
       if (d.stockCount !== undefined) patch['stock_count'] = d.stockCount;
       if (d.deliveryEstimate !== undefined) patch['delivery_estimate'] = d.deliveryEstimate;
+      if (d.isPerishable !== undefined) patch['is_perishable'] = d.isPerishable;
+      if (d.deliveryZone !== undefined) patch['delivery_zone'] = d.deliveryZone;
 
-      const { data: updated, error } = await sbAdmin
+      let { data: updated, error } = await sbAdmin
         .from('products')
         .update(patch)
         .eq('id', productId)
         .select('*')
         .maybeSingle();
+
+      if (error && isMissingDeliveryZoneColumnError(error)) {
+        delete patch['is_perishable'];
+        delete patch['delivery_zone'];
+        if (Object.keys(patch).length > 0) {
+          const retry = await sbAdmin
+            .from('products')
+            .update(patch)
+            .eq('id', productId)
+            .select('*')
+            .maybeSingle();
+          updated = retry.data;
+          error = retry.error;
+        } else {
+          res.status(409).json({
+            error:
+              'Run the delivery-zone SQL migration in Supabase before updating perishable or delivery-zone fields.',
+          });
+          return;
+        }
+      }
+
       if (error) throw error;
       if (!updated) {
         res.status(404).json({ error: 'Product not found.' });

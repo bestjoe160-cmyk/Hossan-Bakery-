@@ -285,6 +285,8 @@ export interface SupabaseProductRow {
   is_flash_sale: boolean;
   stock_count: number;
   delivery_estimate: string;
+  is_perishable?: boolean | null;
+  delivery_zone?: string | null;
   created_at: string | null;
 }
 
@@ -396,6 +398,11 @@ export function serializeSupabaseProduct(row: SupabaseProductRow) {
     isFlashSale: row.is_flash_sale,
     stockCount: row.stock_count,
     deliveryEstimate: row.delivery_estimate,
+    isPerishable: Boolean(row.is_perishable),
+    deliveryZone:
+      row.delivery_zone === 'auchi_only' || row.delivery_zone === 'edo_state'
+        ? row.delivery_zone
+        : ('worldwide' as const),
     createdAt: row.created_at || null,
   };
 }

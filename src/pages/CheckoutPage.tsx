@@ -35,7 +35,7 @@ import {
   isPaidOrSubmittedOrder,
   type PaidOrderMeta,
 } from '../lib/whatsapp';
-import type { OrderRecord } from '../lib/types';
+import type { DeliveryZone, OrderRecord, Product } from '../lib/types';
 
 interface BankTransferDetails {
   accountNumber: string;
@@ -103,6 +103,62 @@ export function CheckoutPage() {
 
   const publicKey = (config.paystackPublicKey || PAYSTACK_PUBLIC_KEY).trim();
   const usingPlaceholderKey = isPlaceholderPaystackKey(publicKey);
+
+  const [productRulesById, setProductRulesById] = useState<
+    Record<number, { isPerishable: boolean; deliveryZone: DeliveryZone }>
+  >({});
+
+  const cartIdsKey = cart
+    .map((item) => item.productId)
+    .sort((a, b) => a - b)
+    .join(',');
+
+  // Sync live delivery-zone rules so even older localStorage cart items stay accurate
+  useEffect(() => {
+    if (!cartIdsKey) return;
+    let cancelled = false;
+    fetch('/api/products', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { products?: Product[] } | null) => {
+        if (cancelled || !data?.products) return;
+        const map: Record<number, { isPerishable: boolean; deliveryZone: DeliveryZone }> = {};
+        for (const p of data.products) {
+          map[p.id] = {
+            isPerishable: Boolean(p.isPerishable),
+            deliveryZone:
+              p.deliveryZone === 'auchi_only' || p.deliveryZone === 'edo_state'
+                ? p.deliveryZone
+                : 'worldwide',
+          };
+        }
+        setProductRulesById(map);
+      })
+      .catch(() => {
+        // Fallback to cached cart fields + server-side validation
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [cartIdsKey]);
+
+  const cartZoneFlags = cart.reduce(
+    (acc, item) => {
+      const live = productRulesById[item.productId];
+      const isPerishable = live ? live.isPerishable : Boolean(item.isPerishable);
+      const zone: DeliveryZone = live ? live.deliveryZone : item.deliveryZone ?? 'worldwide';
+      if (zone === 'auchi_only') acc.hasAuchiOnly = true;
+      if (isPerishable || zone === 'edo_state' || zone === 'auchi_only') acc.hasPerishable = true;
+      return acc;
+    },
+    { hasAuchiOnly: false, hasPerishable: false },
+  );
+
+  // Prevent selecting Interstate Delivery when the cart contains Auchi-only items
+  useEffect(() => {
+    if (cartZoneFlags.hasAuchiOnly && deliveryMethod === 'interstate') {
+      setDeliveryMethod('auchi_dispatch');
+    }
+  }, [cartZoneFlags.hasAuchiOnly, deliveryMethod]);
 
   const selectedDelivery =
     DELIVERY_OPTIONS.find((opt) => opt.id === deliveryMethod) ?? DELIVERY_OPTIONS[0];
@@ -276,6 +332,18 @@ export function CheckoutPage() {
     if (deliveryMethod !== 'pickup' && deliveryAddress.trim().length < 5) {
       setError('Please enter your delivery address or landmark.');
       return false;
+    }
+    if (deliveryMethod === 'interstate') {
+      if (cartZoneFlags.hasAuchiOnly) {
+        setError(
+          'Some items in your cart are restricted to Auchi pickup or local Auchi dispatch only.',
+        );
+        return false;
+      }
+      if (cartZoneFlags.hasPerishable && !/\bedo\b/i.test(deliveryAddress)) {
+        setError('Perishable bakery items can only be delivered within Edo State.');
+        return false;
+      }
     }
     setError('');
     return true;
@@ -992,13 +1060,18 @@ export function CheckoutPage() {
             <div className="space-y-2.5">
               {DELIVERY_OPTIONS.map((opt) => {
                 const active = opt.id === deliveryMethod;
+                const disabled = opt.id === 'interstate' && cartZoneFlags.hasAuchiOnly;
+                const showEdoNote =
+                  opt.id === 'interstate' && cartZoneFlags.hasPerishable && !cartZoneFlags.hasAuchiOnly;
                 return (
                   <label
                     key={opt.id}
-                    className={`flex items-start justify-between gap-3 rounded-lg border p-4 cursor-pointer transition-colors ${
-                      active
-                        ? 'border-[#F68B1E] bg-orange-50/50'
-                        : 'border-neutral-200 hover:border-neutral-300'
+                    className={`flex items-start justify-between gap-3 rounded-lg border p-4 transition-colors ${
+                      disabled
+                        ? 'border-neutral-200 bg-neutral-50 opacity-60 cursor-not-allowed'
+                        : active
+                          ? 'border-[#F68B1E] bg-orange-50/50 cursor-pointer'
+                          : 'border-neutral-200 hover:border-neutral-300 cursor-pointer'
                     }`}
                   >
                     <div className="flex items-start gap-3">
@@ -1006,11 +1079,26 @@ export function CheckoutPage() {
                         type="radio"
                         name="deliveryMethod"
                         checked={active}
-                        onChange={() => setDeliveryMethod(opt.id)}
+                        disabled={disabled}
+                        onChange={() => {
+                          if (!disabled) setDeliveryMethod(opt.id);
+                        }}
                         className="mt-1 accent-[#F68B1E]"
                       />
                       <div>
-                        <p className="text-sm font-semibold text-[#282828]">{opt.label}</p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-semibold text-[#282828]">{opt.label}</p>
+                          {disabled && (
+                            <span className="rounded bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                              Unavailable · Auchi Only Item
+                            </span>
+                          )}
+                          {showEdoNote && (
+                            <span className="rounded bg-orange-100 px-2 py-0.5 text-[10px] font-semibold text-[#B45309]">
+                              Edo State Only
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-neutral-500 mt-0.5">{opt.description}</p>
                         <p className="text-[11px] font-medium text-[#F68B1E] mt-1">
                           {opt.estimate}
@@ -1025,6 +1113,23 @@ export function CheckoutPage() {
               })}
             </div>
 
+            {(cartZoneFlags.hasAuchiOnly || cartZoneFlags.hasPerishable) && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+                {cartZoneFlags.hasAuchiOnly ? (
+                  <>
+                    <strong>Auchi Local Fulfillment:</strong> Your cart includes items restricted to
+                    Auchi pickup or local Auchi dispatch. Remove them to ship outside Auchi.
+                  </>
+                ) : (
+                  <>
+                    <strong>Fresh Bakery Notice:</strong> Perishable bakery items can only be
+                    delivered within <strong>Edo State</strong> (Auchi pickup, Auchi dispatch, or
+                    Edo State addresses).
+                  </>
+                )}
+              </div>
+            )}
+
             {deliveryMethod !== 'pickup' && (
               <div className="pt-2">
                 <label className="block text-xs font-semibold text-neutral-700 mb-1">
@@ -1034,9 +1139,19 @@ export function CheckoutPage() {
                   required
                   value={deliveryAddress}
                   onChange={(e) => setDeliveryAddress(e.target.value)}
-                  placeholder="Street, area, city, state, nearest landmark"
+                  placeholder={
+                    deliveryMethod === 'interstate' && cartZoneFlags.hasPerishable
+                      ? 'Street, area, city, Edo State, nearest landmark'
+                      : 'Street, area, city, state, nearest landmark'
+                  }
                   className="h-10 w-full rounded-md border border-neutral-300 px-3 text-sm focus:border-[#F68B1E] focus:outline-none"
                 />
+                {deliveryMethod === 'interstate' && cartZoneFlags.hasPerishable && (
+                  <p className="mt-1 text-[11px] text-amber-800">
+                    Please include <strong>Edo State</strong> in your address for perishable bakery
+                    delivery.
+                  </p>
+                )}
               </div>
             )}
           </section>

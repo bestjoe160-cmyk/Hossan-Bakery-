@@ -145,7 +145,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           return prev.map((item) =>
             item.productId === product.id
-              ? { ...item, quantity: nextQty, maxStock }
+              ? {
+                  ...item,
+                  quantity: nextQty,
+                  maxStock,
+                  isPerishable: product.isPerishable ?? item.isPerishable,
+                  deliveryZone: product.deliveryZone ?? item.deliveryZone,
+                }
               : item,
           );
         }
@@ -162,6 +168,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             imageUrl: product.imageUrl,
             quantity: initialQty,
             maxStock,
+            isPerishable: Boolean(product.isPerishable),
+            deliveryZone: product.deliveryZone ?? 'worldwide',
           },
         ];
       });
