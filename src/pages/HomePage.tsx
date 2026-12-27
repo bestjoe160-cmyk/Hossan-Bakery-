@@ -17,6 +17,7 @@ import {
 import { ProductCard } from '../components/ProductCard';
 import { ProductImage } from '../components/ProductImage';
 import { CustomerFeedbackSection } from '../components/CustomerFeedbackSection';
+import { WelcomeVideoSection } from '../components/WelcomeVideoSection';
 import { useStore } from '../context/StoreContext';
 import { CATEGORIES, HERO_IMAGES } from '../lib/constants';
 import { buildWhatsAppLink } from '../lib/format';
@@ -456,7 +457,10 @@ export function HomePage() {
       </section>
 
       {/* Category Showcase Grid */}
-      <section className="rounded-lg bg-white p-5 shadow-sm">
+      <section
+        id="shop-by-category"
+        className="scroll-mt-28 rounded-lg bg-white p-5 shadow-sm"
+      >
         <div className="mb-4 flex items-center justify-between">
           <h2 className="font-display text-lg font-bold text-[#282828]">
             Shop by Category
@@ -688,6 +692,9 @@ export function HomePage() {
             </div>
           );
         })}
+
+      {/* Welcome Video Showcase (Above Customer Feedback) */}
+      <WelcomeVideoSection catalogAnchorId="shop-by-category" />
 
       {/* Customer Feedback & Reviews (Above Footer) */}
       <CustomerFeedbackSection />
