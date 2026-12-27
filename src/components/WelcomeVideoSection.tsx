@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Play, ArrowUp } from 'lucide-react';
 
-const VIDEO_ID = 'vFZeDYVbV_E';
+const VIDEO_ID = 'irBVbh7VQng';
 const THUMB_MAXRES = `https://i.ytimg.com/vi/${VIDEO_ID}/maxresdefault.jpg`;
 const THUMB_HQ = `https://i.ytimg.com/vi/${VIDEO_ID}/hqdefault.jpg`;
 const EMBED_URL = `https://www.youtube-nocookie.com/embed/${VIDEO_ID}?autoplay=1&rel=0`;
