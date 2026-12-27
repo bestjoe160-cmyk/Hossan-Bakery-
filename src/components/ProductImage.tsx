@@ -8,6 +8,7 @@ interface ProductImageProps {
   className?: string;
   fallbackLabel?: string;
   eager?: boolean;
+  sizes?: string;
 }
 
 export function ProductImage({
@@ -16,6 +17,7 @@ export function ProductImage({
   className = 'h-full w-full object-cover',
   fallbackLabel,
   eager = false,
+  sizes = '(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 25vw',
 }: ProductImageProps) {
   const safeSrc = sanitizeImageUrl(src);
   const [failed, setFailed] = useState(false);
@@ -44,6 +46,8 @@ export function ProductImage({
       referrerPolicy="no-referrer"
       className={className}
       loading={eager ? 'eager' : 'lazy'}
+      decoding="async"
+      sizes={sizes}
       onError={() => setFailed(true)}
     />
   );

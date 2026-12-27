@@ -49,6 +49,11 @@ import type {
   Product,
   DeliveryZone,
 } from '../lib/types';
+import {
+  compressImage,
+  fileToDataUrl,
+  formatFileSizeKb,
+} from '../utils/compressImage';
 
 type AdminTab = 'orders' | 'support' | 'feedback' | 'cakes' | 'products' | 'overview';
 
@@ -109,7 +114,8 @@ export function AdminPage() {
   const [showProductForm, setShowProductForm] = useState(false);
   const [form, setForm] = useState<ProductFormState>(EMPTY_FORM);
   const [savingProduct, setSavingProduct] = useState(false);
-  const [uploadingImage, setUploadingImage] = useState(false);
+  const [uploadStage, setUploadStage] = useState<'idle' | 'optimizing' | 'uploading'>('idle');
+  const uploadingImage = uploadStage !== 'idle';
   const [uploadError, setUploadError] = useState('');
   const [uploadSuccess, setUploadSuccess] = useState('');
   const [formError, setFormError] = useState('');
@@ -656,52 +662,6 @@ export function AdminPage() {
     }
   };
 
-  const compressImageToPayload = async (
-    file: File,
-  ): Promise<{ mimeType: 'image/jpeg' | 'image/png' | 'image/webp'; dataUrl: string }> => {
-    // Small files under 900KB can upload as-is without re-encoding
-    if (file.size <= 900 * 1024) {
-      const rawUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error('Could not read the selected photo.'));
-        reader.readAsDataURL(file);
-      });
-      return {
-        mimeType: file.type as 'image/jpeg' | 'image/png' | 'image/webp',
-        dataUrl: rawUrl,
-      };
-    }
-
-    const bitmapUrl = URL.createObjectURL(file);
-    try {
-      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const el = new Image();
-        el.onload = () => resolve(el);
-        el.onerror = () => reject(new Error('Could not process this image file.'));
-        el.src = bitmapUrl;
-      });
-      const maxDim = 1400;
-      const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
-      const targetW = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
-      const targetH = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
-      const canvas = document.createElement('canvas');
-      canvas.width = targetW;
-      canvas.height = targetH;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        throw new Error('Could not prepare image compressor.');
-      }
-      ctx.drawImage(img, 0, 0, targetW, targetH);
-      const outputMime: 'image/jpeg' | 'image/webp' =
-        file.type === 'image/webp' ? 'image/webp' : 'image/jpeg';
-      const dataUrl = canvas.toDataURL(outputMime, 0.85);
-      return { mimeType: outputMime, dataUrl };
-    } finally {
-      URL.revokeObjectURL(bitmapUrl);
-    }
-  };
-
   const handleImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     // Reset input value so re-selecting the same photo always triggers onChange
@@ -710,27 +670,18 @@ export function AdminPage() {
     setUploadError('');
     setUploadSuccess('');
 
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      const msg = 'Please select a JPG, PNG, or WebP photo.';
-      setUploadError(msg);
-      showToast(msg, 'error');
-      return;
-    }
-    if (file.size > 12 * 1024 * 1024) {
-      const msg = 'Photo must be smaller than 12MB.';
-      setUploadError(msg);
-      showToast(msg, 'error');
-      return;
-    }
-
-    setUploadingImage(true);
+    setUploadStage('optimizing');
     try {
-      const { mimeType, dataUrl } = await compressImageToPayload(file);
+      const optimized = await compressImage(file);
+
+      setUploadStage('uploading');
+      const dataUrl = await fileToDataUrl(optimized.file);
 
       const res = await adminFetch('/api/admin/upload-image', {
         method: 'POST',
         body: JSON.stringify({
-          mimeType,
+          fileName: optimized.file.name,
+          mimeType: optimized.mimeType,
           dataBase64: dataUrl,
         }),
       });
@@ -743,14 +694,25 @@ export function AdminPage() {
       const uploadedUrl = String(payload.url || '');
       if (!uploadedUrl) throw new Error('Upload completed without an image URL.');
       setForm((prev) => ({ ...prev, imageUrl: uploadedUrl }));
-      setUploadSuccess('Photo uploaded — click Save Product to publish.');
-      showToast('Product photo uploaded successfully.');
+
+      const sizeLabel = formatFileSizeKb(optimized.compressedSizeBytes);
+      const formatLabel = optimized.mimeType === 'image/webp' ? 'WebP' : 'original format';
+      setUploadSuccess(
+        optimized.wasFallback
+          ? `Uploaded ${formatLabel} (${sizeLabel}) — click Save Product to publish.`
+          : `Optimized to ${sizeLabel} WebP and uploaded — click Save Product to publish.`,
+      );
+      showToast(
+        optimized.wasFallback
+          ? `Product photo uploaded (${sizeLabel}).`
+          : `Product photo optimized to ${sizeLabel} WebP and uploaded.`,
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Upload failed.';
       setUploadError(msg);
       showToast(msg, 'error');
     } finally {
-      setUploadingImage(false);
+      setUploadStage('idle');
     }
   };
 
@@ -1832,11 +1794,17 @@ export function AdminPage() {
                     }`}
                   >
                     <Upload className="h-4 w-4 shrink-0" />
-                    <span>{uploadingImage ? 'UPLOADING...' : 'UPLOAD PHOTO'}</span>
+                    <span>
+                      {uploadStage === 'optimizing'
+                        ? 'Optimizing image...'
+                        : uploadStage === 'uploading'
+                          ? 'Uploading...'
+                          : 'UPLOAD PHOTO'}
+                    </span>
                     <input
                       type="file"
                       disabled={uploadingImage}
-                      accept="image/jpeg,image/png,image/webp"
+                      accept="image/jpeg,image/png,image/webp,image/heic,.heic"
                       onChange={handleImageUpload}
                       className="sr-only"
                     />

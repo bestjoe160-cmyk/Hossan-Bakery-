@@ -3306,6 +3306,7 @@ app.delete('/api/admin/products/:id', requireAdmin, async (req: AuthRequest, res
 });
 
 const uploadImageSchema = z.object({
+  fileName: z.string().trim().max(160).optional(),
   mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
   dataBase64: z.string().min(32).max(4_000_000),
 });
@@ -3333,11 +3334,17 @@ app.post('/api/admin/upload-image', requireAdmin, async (req: AuthRequest, res: 
           : parsed.data.mimeType === 'image/webp'
             ? 'webp'
             : 'jpg';
-      const filename = `product-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+      const safeBase = (parsed.data.fileName || '')
+        .replace(/\.[^.]+$/, '')
+        .replace(/[^a-zA-Z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 40) || 'product';
+      const filename = `${safeBase}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
       const { error: storageErr } = await sbAdmin.storage
         .from('product-images')
         .upload(filename, buffer, {
           contentType: parsed.data.mimeType,
+          cacheControl: '31536000',
           upsert: false,
         });
       if (!storageErr) {
