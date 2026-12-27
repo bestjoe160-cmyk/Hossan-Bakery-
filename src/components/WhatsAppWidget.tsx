@@ -10,6 +10,7 @@ import type { ChatMessageRecord, ChatSessionRecord } from '../lib/types';
 
 const SESSION_STORAGE_KEY = 'hosanna_live_chat_session_id';
 const NO_REPLY_FALLBACK_MS = 2 * 60 * 1000; // 2 minutes
+const POLL_INTERVAL_MS = 4500; // Fallback sync for strict RLS when anon Realtime is blocked
 
 const QUICK_REPLIES = [
   'Hello! I want to order fresh bread or pastries.',
@@ -76,6 +77,9 @@ export function WhatsAppWidget() {
   const [showWhatsAppFallback, setShowWhatsAppFallback] = useState(false);
 
   const openRef = useRef(open);
+  const activeSessionIdRef = useRef<string | null>(null);
+  const knownMessageIdsRef = useRef<Set<string>>(new Set());
+  const isFetchingHistoryRef = useRef(false);
   const endOfMessagesRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -84,6 +88,10 @@ export function WhatsAppWidget() {
       setUnreadReplies(0);
     }
   }, [open]);
+
+  useEffect(() => {
+    activeSessionIdRef.current = session?.id ?? null;
+  }, [session?.id]);
 
   useEffect(() => {
     if (!open) return;
@@ -104,41 +112,121 @@ export function WhatsAppWidget() {
     }
   }, [open, session, messages, showWhatsAppFallback, scrollToBottom]);
 
-  // Restore saved session from localStorage on mount
-  const fetchSessionHistory = useCallback(async (sessionId: string) => {
-    setLoadingSession(true);
-    setErrorMsg('');
-    try {
-      const res = await fetch(`/api/chat/sessions/${encodeURIComponent(sessionId)}`);
-      if (res.status === 404) {
-        try {
-          window.localStorage.removeItem(SESSION_STORAGE_KEY);
-        } catch {
-          // ignore storage errors
-        }
-        setSession(null);
-        setMessages([]);
-        return;
+  // Restore saved session and silently poll for new admin replies
+  const fetchSessionHistory = useCallback(
+    async (sessionId: string, options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      if (silent && isFetchingHistoryRef.current) return;
+
+      isFetchingHistoryRef.current = true;
+      if (!silent) {
+        setLoadingSession(true);
+        setErrorMsg('');
       }
-      if (!res.ok) {
-        const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
-        if (res.status === 409) {
-          setErrorMsg(errBody?.error || 'Live chat is being set up.');
+
+      try {
+        const res = await fetch(`/api/chat/sessions/${encodeURIComponent(sessionId)}`, {
+          cache: 'no-store',
+        });
+
+        // Ignore stale responses if the user started or reset to a different session
+        if (activeSessionIdRef.current && activeSessionIdRef.current !== sessionId) {
+          return;
         }
-        return;
+        if (silent && activeSessionIdRef.current !== sessionId) {
+          return;
+        }
+
+        if (res.status === 404) {
+          try {
+            window.localStorage.removeItem(SESSION_STORAGE_KEY);
+          } catch {
+            // ignore storage errors
+          }
+          activeSessionIdRef.current = null;
+          knownMessageIdsRef.current.clear();
+          setSession(null);
+          setMessages([]);
+          return;
+        }
+        if (!res.ok) {
+          const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
+          if (!silent && res.status === 409) {
+            setErrorMsg(errBody?.error || 'Live chat is being set up.');
+          }
+          return;
+        }
+
+        const data = (await res.json()) as {
+          session: ChatSessionRecord;
+          messages: ChatMessageRecord[];
+        };
+
+        if (activeSessionIdRef.current && activeSessionIdRef.current !== sessionId) {
+          return;
+        }
+        if (silent && activeSessionIdRef.current !== sessionId) {
+          return;
+        }
+
+        const incomingMessages = data.messages || [];
+        let newAdminReplyCount = 0;
+        for (const msg of incomingMessages) {
+          if (!knownMessageIdsRef.current.has(msg.id)) {
+            knownMessageIdsRef.current.add(msg.id);
+            if (silent && msg.senderRole === 'admin') {
+              newAdminReplyCount += 1;
+            }
+          }
+        }
+
+        if (newAdminReplyCount > 0) {
+          playChatChime('customer');
+          setShowWhatsAppFallback(false);
+          if (!openRef.current) {
+            setUnreadReplies((c) => c + newAdminReplyCount);
+          }
+        }
+
+        activeSessionIdRef.current = data.session.id;
+        setSession((prev) => {
+          if (
+            prev &&
+            prev.id === data.session.id &&
+            prev.status === data.session.status &&
+            prev.lastMessage === data.session.lastMessage &&
+            prev.updatedAt === data.session.updatedAt &&
+            prev.unreadAdmin === data.session.unreadAdmin
+          ) {
+            return prev;
+          }
+          return data.session;
+        });
+
+        setMessages((prev) => {
+          if (
+            prev.length === incomingMessages.length &&
+            prev.every((m, idx) => m.id === incomingMessages[idx]?.id)
+          ) {
+            return prev;
+          }
+          let merged = prev;
+          for (const msg of incomingMessages) {
+            merged = mergeMessageIdempotent(merged, msg);
+          }
+          return merged;
+        });
+      } catch {
+        // Keep quiet on transient offline loads
+      } finally {
+        isFetchingHistoryRef.current = false;
+        if (!silent) {
+          setLoadingSession(false);
+        }
       }
-      const data = (await res.json()) as {
-        session: ChatSessionRecord;
-        messages: ChatMessageRecord[];
-      };
-      setSession(data.session);
-      setMessages(data.messages || []);
-    } catch {
-      // Keep quiet on transient offline loads
-    } finally {
-      setLoadingSession(false);
-    }
-  }, []);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (pathname.startsWith('/admin')) return;
@@ -149,88 +237,102 @@ export function WhatsAppWidget() {
       savedId = '';
     }
     if (savedId) {
+      activeSessionIdRef.current = savedId;
       void fetchSessionHistory(savedId);
     }
   }, [pathname, fetchSessionHistory]);
 
-  // Subscribe to Supabase Realtime for instant admin replies (idempotent)
+  // Keep customer chat live via silent polling fallback (works under strict RLS)
+  // plus Supabase Realtime when permitted.
   useEffect(() => {
     const sessionId = session?.id;
     if (!sessionId || pathname.startsWith('/admin')) return;
-    if (!supabase) return;
 
-    const channel = supabase
-      .channel(`hosanna-chat-${sessionId}`)
-      .on(
-        'postgres_changes',
-        {
-          event: 'INSERT',
-          schema: 'public',
-          table: 'chat_messages',
-          filter: `session_id=eq.${sessionId}`,
-        },
-        (payload) => {
-          const row = payload.new as RawRealtimeChatMessage;
-          if (!row?.id || row.session_id !== sessionId) return;
-          const incoming: ChatMessageRecord = {
-            id: row.id,
-            sessionId: row.session_id,
-            senderRole: row.sender_role === 'admin' ? 'admin' : 'customer',
-            messageText: row.message_text || '',
-            createdAt: row.created_at || new Date().toISOString(),
-          };
-          setMessages((prev) => {
-            if (prev.some((m) => m.id === incoming.id)) return prev;
-            if (incoming.senderRole === 'admin') {
-              playChatChime('customer');
-              setShowWhatsAppFallback(false);
-              if (!openRef.current) {
-                setUnreadReplies((c) => c + 1);
-              }
-            }
-            return mergeMessageIdempotent(prev, incoming);
-          });
-        },
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'chat_sessions',
-          filter: `id=eq.${sessionId}`,
-        },
-        (payload) => {
-          const updated = payload.new as { status?: string; updated_at?: string };
-          if (updated?.status) {
-            setSession((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    status: updated.status === 'resolved' ? 'resolved' : 'open',
-                    updatedAt: updated.updated_at || prev.updatedAt,
-                  }
-                : prev,
-            );
-          }
-        },
-      )
-      .subscribe((status) => {
-        if (status === 'SUBSCRIBED') {
-          void fetchSessionHistory(sessionId);
-        }
-      });
+    const pollTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void fetchSessionHistory(sessionId, { silent: true });
+      }
+    }, POLL_INTERVAL_MS);
 
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
-        void fetchSessionHistory(sessionId);
+        void fetchSessionHistory(sessionId, { silent: true });
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
 
+    const channel = supabase
+      ? supabase
+          .channel(`hosanna-chat-${sessionId}`)
+          .on(
+            'postgres_changes',
+            {
+              event: 'INSERT',
+              schema: 'public',
+              table: 'chat_messages',
+              filter: `session_id=eq.${sessionId}`,
+            },
+            (payload) => {
+              const row = payload.new as RawRealtimeChatMessage;
+              if (!row?.id || row.session_id !== sessionId) return;
+              if (knownMessageIdsRef.current.has(row.id)) return;
+              knownMessageIdsRef.current.add(row.id);
+
+              const incoming: ChatMessageRecord = {
+                id: row.id,
+                sessionId: row.session_id,
+                senderRole: row.sender_role === 'admin' ? 'admin' : 'customer',
+                messageText: row.message_text || '',
+                createdAt: row.created_at || new Date().toISOString(),
+              };
+
+              if (incoming.senderRole === 'admin') {
+                playChatChime('customer');
+                setShowWhatsAppFallback(false);
+                if (!openRef.current) {
+                  setUnreadReplies((c) => c + 1);
+                }
+              }
+
+              setMessages((prev) => mergeMessageIdempotent(prev, incoming));
+            },
+          )
+          .on(
+            'postgres_changes',
+            {
+              event: 'UPDATE',
+              schema: 'public',
+              table: 'chat_sessions',
+              filter: `id=eq.${sessionId}`,
+            },
+            (payload) => {
+              const updated = payload.new as { status?: string; updated_at?: string };
+              if (updated?.status) {
+                setSession((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        status: updated.status === 'resolved' ? 'resolved' : 'open',
+                        updatedAt: updated.updated_at || prev.updatedAt,
+                      }
+                    : prev,
+                );
+              }
+            },
+          )
+          .subscribe((status) => {
+            if (status === 'SUBSCRIBED') {
+              void fetchSessionHistory(sessionId, { silent: true });
+            }
+          })
+      : null;
+
     return () => {
+      window.clearInterval(pollTimer);
       document.removeEventListener('visibilitychange', handleVisibility);
-      void supabase?.removeChannel(channel);
+      if (channel) {
+        void supabase?.removeChannel(channel);
+      }
     };
   }, [session?.id, pathname, fetchSessionHistory]);
 
@@ -306,6 +408,8 @@ export function WhatsAppWidget() {
       } catch {
         // ignore storage errors
       }
+      activeSessionIdRef.current = data.session.id;
+      knownMessageIdsRef.current = new Set((data.messages || []).map((m) => m.id));
       setSession(data.session);
       setMessages(data.messages || []);
       setFirstMessage('');
@@ -344,6 +448,7 @@ export function WhatsAppWidget() {
 
       setDraft('');
       setShowWhatsAppFallback(false);
+      knownMessageIdsRef.current.add(data.message.id);
       setMessages((prev) => mergeMessageIdempotent(prev, data.message!));
       if (data.session) setSession(data.session);
     } catch {
@@ -359,6 +464,8 @@ export function WhatsAppWidget() {
     } catch {
       // ignore storage errors
     }
+    activeSessionIdRef.current = null;
+    knownMessageIdsRef.current.clear();
     setSession(null);
     setMessages([]);
     setDraft('');
