@@ -16,7 +16,7 @@ import {
   ORDER_STATUS_LABELS,
 } from '../lib/constants';
 import { buildWhatsAppLink } from '../lib/format';
-import { buildOrderWhatsAppMessage, isPaidOrSubmittedOrder } from '../lib/whatsapp';
+import { buildOrderWhatsAppMessage } from '../lib/whatsapp';
 import type { OrderRecord } from '../lib/types';
 
 const STEP_ICONS = [Clock, ChefHat, Truck, Home];
@@ -174,11 +174,11 @@ export function TrackOrderPage() {
             </div>
           </div>
 
-          {/* Printable Official Receipt */}
+          {/* Order Summary / Official Receipt (locked until Paid) */}
           <PrintableReceipt order={order} showActions />
 
           <div className="no-print flex flex-wrap items-center gap-3">
-            {isPaidOrSubmittedOrder(order) && (
+            {order.paymentStatus === 'Paid' && (
               <a
                 href={buildWhatsAppLink(
                   config.whatsappNumber,

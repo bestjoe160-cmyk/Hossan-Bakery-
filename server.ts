@@ -319,10 +319,14 @@ app.get('/api/media/:id', async (req: Request, res: Response) => {
     if (sb) {
       const { data: sbMedia } = await sb
         .from('media_uploads')
-        .select('mime_type,data_base64')
+        .select('mime_type,data_base64,uploaded_by_uid')
         .eq('id', mediaId)
         .maybeSingle();
-      if (sbMedia && ALLOWED_IMAGE_MIMES.has(sbMedia.mime_type)) {
+      if (
+        sbMedia &&
+        !String(sbMedia.uploaded_by_uid || '').startsWith('chat:') &&
+        ALLOWED_IMAGE_MIMES.has(sbMedia.mime_type)
+      ) {
         const buf = Buffer.from(sbMedia.data_base64, 'base64');
         res.setHeader('Content-Type', sbMedia.mime_type);
         res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -337,7 +341,11 @@ app.get('/api/media/:id', async (req: Request, res: Response) => {
       .where(eq(mediaUploads.id, mediaId))
       .limit(1);
     const media = rows[0];
-    if (!media || !ALLOWED_IMAGE_MIMES.has(media.mimeType)) {
+    if (
+      !media ||
+      String(media.uploadedByUid || '').startsWith('chat:') ||
+      !ALLOWED_IMAGE_MIMES.has(media.mimeType)
+    ) {
       res.status(404).send('Image not found');
       return;
     }
@@ -1596,8 +1604,126 @@ function serializeDrizzleChatMessage(row: typeof chatMessages.$inferSelect) {
     senderRole: senderType === 'customer' ? ('customer' as const) : ('admin' as const),
     senderType,
     messageText: row.messageText,
+    attachmentPath: row.attachmentPath || null,
+    attachmentUrl: null as string | null,
     createdAt: row.createdAt ? row.createdAt.toISOString() : null,
   };
+}
+
+const CHAT_ATTACHMENTS_BUCKET = 'chat-attachments';
+const CHAT_SIGNED_URL_TTL_SECONDS = 3600;
+
+const chatAttachmentUploadSchema = z.object({
+  fileName: z.string().trim().max(160).optional(),
+  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+  dataBase64: z.string().min(32).max(4_000_000),
+  caption: z.string().trim().max(500).optional(),
+});
+
+function matchesImageMagicBytes(
+  buf: Buffer,
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp',
+): boolean {
+  if (buf.length < 12) return false;
+  if (mimeType === 'image/jpeg') {
+    return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (mimeType === 'image/png') {
+    return (
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47 &&
+      buf[4] === 0x0d &&
+      buf[5] === 0x0a &&
+      buf[6] === 0x1a &&
+      buf[7] === 0x0a
+    );
+  }
+  if (mimeType === 'image/webp') {
+    return (
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  return false;
+}
+
+function isValidSupabaseChatAttachmentPath(rawPath: string, sessionId: string): boolean {
+  if (!rawPath || rawPath.includes('..') || rawPath.includes('\\')) return false;
+  if (!rawPath.startsWith(`${sessionId}/`)) return false;
+  return /^[0-9a-f-]{36}\/[a-zA-Z0-9._-]+$/i.test(rawPath);
+}
+
+function isMissingAttachmentColumnError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const rec = error as { code?: unknown; message?: unknown };
+  const code = String(rec.code || '');
+  const message = String(rec.message || '').toLowerCase();
+  if (code !== '42703' && code !== 'PGRST204' && !message.includes('column')) return false;
+  return message.includes('attachment_path');
+}
+
+function isMissingBucketError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const rec = error as { statusCode?: unknown; status?: unknown; message?: unknown };
+  const message = String(rec.message || '').toLowerCase();
+  return (
+    message.includes('bucket not found') ||
+    (message.includes('bucket') && message.includes('not exist')) ||
+    String(rec.statusCode || '') === '404'
+  );
+}
+
+async function hydrateChatMessagesWithAttachmentUrls<
+  T extends { attachmentPath: string | null; attachmentUrl: string | null },
+>(
+  sbAdmin: Awaited<ReturnType<typeof resolveSupabaseAdminClient>>,
+  sessionId: string,
+  messages: T[],
+  viewer: 'customer' | 'admin',
+): Promise<T[]> {
+  if (messages.length === 0) return messages;
+  const storagePaths: string[] = [];
+  for (const m of messages) {
+    if (m.attachmentPath && !m.attachmentPath.startsWith('local:')) {
+      if (isValidSupabaseChatAttachmentPath(m.attachmentPath, sessionId)) {
+        storagePaths.push(m.attachmentPath);
+      }
+    }
+  }
+
+  const signedMap = new Map<string, string>();
+  if (sbAdmin && storagePaths.length > 0) {
+    const uniquePaths = Array.from(new Set(storagePaths));
+    const { data, error } = await sbAdmin.storage
+      .from(CHAT_ATTACHMENTS_BUCKET)
+      .createSignedUrls(uniquePaths, CHAT_SIGNED_URL_TTL_SECONDS);
+    if (!error && Array.isArray(data)) {
+      for (const entry of data) {
+        if (entry?.path && entry?.signedUrl) {
+          signedMap.set(entry.path, entry.signedUrl);
+        }
+      }
+    }
+  }
+
+  return messages.map((m) => {
+    if (!m.attachmentPath) return m;
+    if (m.attachmentPath.startsWith('local:')) {
+      const mediaId = Number(m.attachmentPath.slice('local:'.length));
+      if (Number.isInteger(mediaId) && mediaId > 0) {
+        const base =
+          viewer === 'admin'
+            ? `/api/admin/chat/sessions/${encodeURIComponent(sessionId)}/attachments/${mediaId}`
+            : `/api/chat/sessions/${encodeURIComponent(sessionId)}/attachments/${mediaId}`;
+        return { ...m, attachmentUrl: base };
+      }
+      return m;
+    }
+    const signedUrl = signedMap.get(m.attachmentPath) || null;
+    return { ...m, attachmentUrl: signedUrl };
+  });
 }
 
 const activeAutoReplySessions = new Set<string>();
@@ -1980,9 +2106,16 @@ app.get('/api/chat/sessions/:id', async (req: Request, res: Response) => {
         .order('created_at', { ascending: true });
       if (msgError) throw msgError;
 
+      const serializedMessages = await hydrateChatMessagesWithAttachmentUrls(
+        sbAdmin,
+        sessionId,
+        ((msgRows || []) as SupabaseChatMessageRow[]).map(serializeSupabaseChatMessage),
+        'customer',
+      );
+
       res.json({
         session: serializeSupabaseChatSession(sessionRow as SupabaseChatSessionRow),
-        messages: ((msgRows || []) as SupabaseChatMessageRow[]).map(serializeSupabaseChatMessage),
+        messages: serializedMessages,
       });
       return;
     }
@@ -2001,9 +2134,16 @@ app.get('/api/chat/sessions/:id', async (req: Request, res: Response) => {
       .where(eq(chatMessages.sessionId, sessionId))
       .orderBy(asc(chatMessages.createdAt));
 
+    const serializedMessages = await hydrateChatMessagesWithAttachmentUrls(
+      null,
+      sessionId,
+      msgRows.map(serializeDrizzleChatMessage),
+      'customer',
+    );
+
     res.json({
       session: serializeDrizzleChatSession(sessionRow),
-      messages: msgRows.map(serializeDrizzleChatMessage),
+      messages: serializedMessages,
     });
   } catch (error) {
     console.error('Fetch chat session failed:', error);
@@ -2119,6 +2259,283 @@ app.post('/api/chat/sessions/:id/messages', async (req: Request, res: Response) 
     res.status(500).json({ error: 'Unable to send message right now.' });
   }
 });
+
+// Upload a private image (e.g. bank transfer receipt or custom cake photo) in live chat
+app.post('/api/chat/sessions/:id/upload', async (req: Request, res: Response) => {
+  const idParsed = uuidParamSchema.safeParse(req.params['id']);
+  if (!idParsed.success) {
+    res.status(400).json({ error: 'Invalid chat session ID.' });
+    return;
+  }
+  const parsed = chatAttachmentUploadSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: 'Please upload a valid JPG, PNG, or WebP image (max 2MB).',
+    });
+    return;
+  }
+
+  const sessionId = idParsed.data;
+  const rawBase64 = parsed.data.dataBase64.replace(/^data:[^;]+;base64,/, '');
+  const buffer = Buffer.from(rawBase64, 'base64');
+  if (buffer.length === 0 || buffer.length > MAX_UPLOAD_BYTES) {
+    res.status(400).json({ error: 'Image must be smaller than 2MB.' });
+    return;
+  }
+  if (!matchesImageMagicBytes(buffer, parsed.data.mimeType)) {
+    res.status(400).json({ error: 'The selected file is not a valid JPG, PNG, or WebP image.' });
+    return;
+  }
+
+  const caption = (parsed.data.caption || '').trim();
+  const displayText = caption || 'Payment receipt / photo uploaded';
+  const summaryText = caption ? `Photo: ${caption}` : 'Sent a photo for review';
+  const nowIso = new Date().toISOString();
+
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      const { data: sessionRow, error: sessError } = await sbAdmin
+        .from('chat_sessions')
+        .select('*')
+        .eq('id', sessionId)
+        .maybeSingle();
+      if (sessError) {
+        if (isMissingChatTableError(sessError)) {
+          res.status(409).json({
+            error: 'Live chat tables are not set up yet. Run the chat SQL setup in Supabase.',
+          });
+          return;
+        }
+        throw sessError;
+      }
+      if (!sessionRow) {
+        res.status(404).json({ error: 'Chat session not found.' });
+        return;
+      }
+
+      const ext =
+        parsed.data.mimeType === 'image/png'
+          ? 'png'
+          : parsed.data.mimeType === 'image/webp'
+            ? 'webp'
+            : 'jpg';
+      const storagePath = `${sessionId}/${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${ext}`;
+
+      const { error: uploadErr } = await sbAdmin.storage
+        .from(CHAT_ATTACHMENTS_BUCKET)
+        .upload(storagePath, buffer, {
+          contentType: parsed.data.mimeType,
+          cacheControl: '3600',
+          upsert: false,
+        });
+      if (uploadErr) {
+        if (isMissingBucketError(uploadErr)) {
+          res.status(409).json({
+            error:
+              'Private receipt storage is not set up yet. Run the chat attachments SQL script in Supabase.',
+          });
+          return;
+        }
+        throw uploadErr;
+      }
+
+      const msgInsert: Record<string, unknown> = {
+        session_id: sessionId,
+        sender_role: 'customer',
+        sender_type: 'customer',
+        message_text: displayText,
+        attachment_path: storagePath,
+      };
+      const { data: msgRow, error: msgError } = await sbAdmin
+        .from('chat_messages')
+        .insert(msgInsert)
+        .select('*')
+        .single();
+      if (msgError) {
+        // Clean up orphaned object if the DB column is missing or insert failed
+        await sbAdmin.storage.from(CHAT_ATTACHMENTS_BUCKET).remove([storagePath]).catch(() => {});
+        if (isMissingAttachmentColumnError(msgError)) {
+          res.status(409).json({
+            error:
+              'Chat attachment column is missing. Run the chat attachments SQL script in Supabase.',
+          });
+          return;
+        }
+        throw msgError;
+      }
+
+      // Automatically turn on human takeover so an admin verifies the receipt
+      const nextUnread = Number((sessionRow as SupabaseChatSessionRow).unread_admin || 0) + 1;
+      const sessPatch: Record<string, unknown> = {
+        last_message: summaryText,
+        unread_admin: nextUnread,
+        is_human_takeover: true,
+        status: 'open',
+        updated_at: nowIso,
+      };
+      let { data: updatedSession, error: updError } = await sbAdmin
+        .from('chat_sessions')
+        .update(sessPatch)
+        .eq('id', sessionId)
+        .select('*')
+        .single();
+      if (updError && isMissingAiChatColumnError(updError)) {
+        delete sessPatch['is_human_takeover'];
+        const retry = await sbAdmin
+          .from('chat_sessions')
+          .update(sessPatch)
+          .eq('id', sessionId)
+          .select('*')
+          .single();
+        updatedSession = retry.data;
+        updError = retry.error;
+      }
+      if (updError) throw updError;
+
+      const [hydratedMsg] = await hydrateChatMessagesWithAttachmentUrls(
+        sbAdmin,
+        sessionId,
+        [serializeSupabaseChatMessage(msgRow as SupabaseChatMessageRow)],
+        'customer',
+      );
+
+      res.status(201).json({
+        message: hydratedMsg,
+        session: {
+          ...serializeSupabaseChatSession(updatedSession as SupabaseChatSessionRow),
+          isHumanTakeover: true,
+        },
+      });
+      return;
+    }
+
+    // Local DB fallback (non-Supabase dev mode only): kept private behind session-scoped routes
+    const [sessionRow] = await db
+      .select()
+      .from(chatSessions)
+      .where(eq(chatSessions.id, sessionId));
+    if (!sessionRow) {
+      res.status(404).json({ error: 'Chat session not found.' });
+      return;
+    }
+
+    const [storedMedia] = await db
+      .insert(mediaUploads)
+      .values({
+        mimeType: parsed.data.mimeType,
+        dataBase64: rawBase64,
+        uploadedByUid: `chat:${sessionId}`,
+      })
+      .returning({ id: mediaUploads.id });
+
+    const localPath = `local:${storedMedia!.id}`;
+    const [msgRow] = await db
+      .insert(chatMessages)
+      .values({
+        sessionId,
+        senderRole: 'customer',
+        senderType: 'customer',
+        messageText: displayText,
+        attachmentPath: localPath,
+      })
+      .returning();
+
+    const [updatedSession] = await db
+      .update(chatSessions)
+      .set({
+        lastMessage: summaryText,
+        unreadAdmin: (sessionRow.unreadAdmin || 0) + 1,
+        isHumanTakeover: true,
+        status: 'open',
+        updatedAt: new Date(),
+      })
+      .where(eq(chatSessions.id, sessionId))
+      .returning();
+
+    const [hydratedMsg] = await hydrateChatMessagesWithAttachmentUrls(
+      null,
+      sessionId,
+      [serializeDrizzleChatMessage(msgRow!)],
+      'customer',
+    );
+
+    res.status(201).json({
+      message: hydratedMsg,
+      session: serializeDrizzleChatSession(updatedSession!),
+    });
+  } catch (error) {
+    console.error('Upload chat attachment failed:', error);
+    res.status(500).json({ error: 'Unable to upload image right now. Please try again.' });
+  }
+});
+
+// Serve local dev-mode private chat attachments strictly scoped to owning session ID
+app.get('/api/chat/sessions/:id/attachments/:mediaId', async (req: Request, res: Response) => {
+  const idParsed = uuidParamSchema.safeParse(req.params['id']);
+  const mediaId = Number(req.params['mediaId']);
+  if (!idParsed.success || !Number.isInteger(mediaId) || mediaId <= 0) {
+    res.status(400).send('Invalid attachment request');
+    return;
+  }
+  try {
+    const [media] = await db
+      .select()
+      .from(mediaUploads)
+      .where(eq(mediaUploads.id, mediaId))
+      .limit(1);
+    if (
+      !media ||
+      media.uploadedByUid !== `chat:${idParsed.data}` ||
+      !ALLOWED_IMAGE_MIMES.has(media.mimeType)
+    ) {
+      res.status(404).send('Attachment not found');
+      return;
+    }
+    const buf = Buffer.from(media.dataBase64, 'base64');
+    res.setHeader('Content-Type', media.mimeType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.send(buf);
+  } catch {
+    res.status(500).send('Unable to load attachment');
+  }
+});
+
+app.get(
+  '/api/admin/chat/sessions/:id/attachments/:mediaId',
+  requireAdmin,
+  async (req: AuthRequest, res: Response) => {
+    const idParsed = uuidParamSchema.safeParse(req.params['id']);
+    const mediaId = Number(req.params['mediaId']);
+    if (!idParsed.success || !Number.isInteger(mediaId) || mediaId <= 0) {
+      res.status(400).send('Invalid attachment request');
+      return;
+    }
+    try {
+      const [media] = await db
+        .select()
+        .from(mediaUploads)
+        .where(eq(mediaUploads.id, mediaId))
+        .limit(1);
+      if (
+        !media ||
+        media.uploadedByUid !== `chat:${idParsed.data}` ||
+        !ALLOWED_IMAGE_MIMES.has(media.mimeType)
+      ) {
+        res.status(404).send('Attachment not found');
+        return;
+      }
+      const buf = Buffer.from(media.dataBase64, 'base64');
+      res.setHeader('Content-Type', media.mimeType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.send(buf);
+    } catch {
+      res.status(500).send('Unable to load attachment');
+    }
+  },
+);
 
 // Zero-cost human handoff endpoint triggered by the "Speak to Admin" quick button
 app.post('/api/chat/sessions/:id/handoff', async (req: Request, res: Response) => {
@@ -3200,9 +3617,16 @@ app.get(
           if (cleared) finalSession = cleared as SupabaseChatSessionRow;
         }
 
+        const hydratedMessages = await hydrateChatMessagesWithAttachmentUrls(
+          sbAdmin,
+          sessionId,
+          ((msgRows || []) as SupabaseChatMessageRow[]).map(serializeSupabaseChatMessage),
+          'admin',
+        );
+
         res.json({
           session: serializeSupabaseChatSession(finalSession),
-          messages: ((msgRows || []) as SupabaseChatMessageRow[]).map(serializeSupabaseChatMessage),
+          messages: hydratedMessages,
         });
         return;
       }
@@ -3231,9 +3655,16 @@ app.get(
         if (cleared) finalSession = cleared;
       }
 
+      const hydratedMessages = await hydrateChatMessagesWithAttachmentUrls(
+        null,
+        sessionId,
+        msgRows.map(serializeDrizzleChatMessage),
+        'admin',
+      );
+
       res.json({
         session: serializeDrizzleChatSession(finalSession),
-        messages: msgRows.map(serializeDrizzleChatMessage),
+        messages: hydratedMessages,
       });
     } catch (error) {
       console.error('Admin chat messages fetch failed:', error);

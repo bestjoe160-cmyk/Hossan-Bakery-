@@ -9,10 +9,19 @@ function formatPdfNaira(amount: number): string {
   return `NGN ${safe.toLocaleString('en-NG')}`;
 }
 
+export interface ReceiptOptions {
+  allowUnpaid?: boolean;
+}
+
+export function isReceiptUnlocked(order: OrderRecord): boolean {
+  return order.paymentStatus === 'Paid';
+}
+
 export function buildPlainTextReceipt(order: OrderRecord, storePhone = STORE_PHONE): string {
   const deliveryLabel =
     DELIVERY_OPTIONS.find((d) => d.id === order.deliveryMethod)?.label ||
     order.deliveryMethod;
+  const isPaid = isReceiptUnlocked(order);
 
   const lines = [
     '================================================',
@@ -20,7 +29,7 @@ export function buildPlainTextReceipt(order: OrderRecord, storePhone = STORE_PHO
     `  ${STORE_ADDRESS}`,
     `  Tel: ${storePhone}`,
     '================================================',
-    `OFFICIAL ORDER RECEIPT`,
+    isPaid ? `OFFICIAL ORDER RECEIPT` : `ORDER SUMMARY (PAYMENT PENDING)`,
     `Order ID:       ${order.trackingId}`,
     `Date:           ${formatShortDate(order.createdAt)}`,
     `Payment Status: ${order.paymentStatus}`,
@@ -54,7 +63,16 @@ export function buildPlainTextReceipt(order: OrderRecord, storePhone = STORE_PHO
   return lines.filter((line) => line !== null).join('\n');
 }
 
-export function downloadReceiptFile(order: OrderRecord, storePhone = STORE_PHONE): void {
+export function downloadReceiptFile(
+  order: OrderRecord,
+  storePhone = STORE_PHONE,
+  options?: ReceiptOptions,
+): boolean {
+  const isPaid = isReceiptUnlocked(order);
+  if (!isPaid && !options?.allowUnpaid) {
+    return false;
+  }
+
   const deliveryLabel =
     DELIVERY_OPTIONS.find((d) => d.id === order.deliveryMethod)?.label ||
     order.deliveryMethod;
@@ -93,10 +111,16 @@ export function downloadReceiptFile(order: OrderRecord, storePhone = STORE_PHONE
   doc.text(`Tel: ${storePhone}`, margin, afterAddrY);
 
   // Receipt header (right)
+  const isPaidPdf = order.paymentStatus === 'Paid';
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
-  doc.setTextColor(...brandOrange);
-  doc.text('OFFICIAL RECEIPT', pageWidth - margin, y - 1, { align: 'right' });
+  doc.setTextColor(...(isPaidPdf ? paidGreen : brandOrange));
+  doc.text(
+    isPaidPdf ? 'OFFICIAL RECEIPT' : 'ORDER SUMMARY (UNPAID)',
+    pageWidth - margin,
+    y - 1,
+    { align: 'right' },
+  );
 
   doc.setFontSize(16);
   doc.setTextColor(...inkDark);
@@ -111,7 +135,6 @@ export function downloadReceiptFile(order: OrderRecord, storePhone = STORE_PHONE
 
   // Payment status pill
   const statusText = (order.paymentStatus || 'Pending').toUpperCase();
-  const isPaid = order.paymentStatus === 'Paid';
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
   const badgeW = doc.getTextWidth(statusText) + 8;
@@ -302,7 +325,12 @@ export function downloadReceiptFile(order: OrderRecord, storePhone = STORE_PHONE
     { align: 'center' },
   );
 
-  doc.save(`Hosanna-Receipt-${order.trackingId}.pdf`);
+  doc.save(
+    isPaidPdf
+      ? `Hosanna-Receipt-${order.trackingId}.pdf`
+      : `Hosanna-Order-Summary-${order.trackingId}.pdf`,
+  );
+  return true;
 }
 
 export function triggerPrintReceipt(onPrintComplete?: () => void): void {

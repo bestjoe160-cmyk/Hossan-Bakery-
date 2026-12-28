@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback, type FormEvent } from 'react';
+import { useEffect, useRef, useState, useCallback, type ChangeEvent, type FormEvent } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
   MessageCircle,
@@ -8,12 +8,15 @@ import {
   Clock,
   Sparkles,
   Headphones,
+  ImagePlus,
+  Loader2,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { buildWhatsAppLink } from '../lib/format';
+import { buildWhatsAppLink, sanitizeImageUrl } from '../lib/format';
 import { STORE_NAME } from '../lib/constants';
 import { supabase } from '../lib/supabase';
 import { playChatChime } from '../lib/sound';
+import { compressImage, fileToDataUrl } from '../utils/compressImage';
 import type { ChatMessageRecord, ChatSenderType, ChatSessionRecord } from '../lib/types';
 
 const SESSION_STORAGE_KEY = 'hosanna_live_chat_session_id';
@@ -33,6 +36,7 @@ interface RawRealtimeChatMessage {
   sender_role: string;
   sender_type?: string | null;
   message_text: string;
+  attachment_path?: string | null;
   created_at: string | null;
 }
 
@@ -54,7 +58,18 @@ function mergeMessageIdempotent(
   prev: ChatMessageRecord[],
   incoming: ChatMessageRecord,
 ): ChatMessageRecord[] {
-  if (prev.some((m) => m.id === incoming.id)) {
+  const existingIdx = prev.findIndex((m) => m.id === incoming.id);
+  if (existingIdx !== -1) {
+    const existing = prev[existingIdx]!;
+    if (!existing.attachmentUrl && incoming.attachmentUrl) {
+      const copy = [...prev];
+      copy[existingIdx] = {
+        ...existing,
+        attachmentPath: incoming.attachmentPath ?? existing.attachmentPath,
+        attachmentUrl: incoming.attachmentUrl,
+      };
+      return copy;
+    }
     return prev;
   }
   return [...prev, incoming].sort((a, b) => {
@@ -93,6 +108,8 @@ export function WhatsAppWidget() {
   // Active chat composer state
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [uploadStage, setUploadStage] = useState<'idle' | 'optimizing' | 'uploading'>('idle');
+  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
   const [aiTyping, setAiTyping] = useState(false);
   const [requestingAdmin, setRequestingAdmin] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -106,6 +123,7 @@ export function WhatsAppWidget() {
   const knownMessageIdsRef = useRef<Set<string>>(new Set());
   const isFetchingHistoryRef = useRef(false);
   const endOfMessagesRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     openRef.current = open;
@@ -119,13 +137,19 @@ export function WhatsAppWidget() {
   }, [session?.id]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open && !previewImageUrl) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        if (previewImageUrl) {
+          setPreviewImageUrl(null);
+        } else {
+          setOpen(false);
+        }
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open]);
+  }, [open, previewImageUrl]);
 
   const scrollToBottom = useCallback(() => {
     endOfMessagesRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -237,7 +261,8 @@ export function WhatsAppWidget() {
             prev.every(
               (m, idx) =>
                 m.id === combinedIncoming[idx]?.id &&
-                m.senderType === combinedIncoming[idx]?.senderType,
+                m.senderType === combinedIncoming[idx]?.senderType &&
+                Boolean(m.attachmentUrl) === Boolean(combinedIncoming[idx]?.attachmentUrl),
             )
           ) {
             return prev;
@@ -317,6 +342,8 @@ export function WhatsAppWidget() {
                 senderRole: senderType === 'customer' ? 'customer' : 'admin',
                 senderType,
                 messageText: row.message_text || '',
+                attachmentPath: row.attachment_path || null,
+                attachmentUrl: null,
                 createdAt: row.created_at || new Date().toISOString(),
               };
 
@@ -329,6 +356,9 @@ export function WhatsAppWidget() {
               }
 
               setMessages((prev) => mergeMessageIdempotent(prev, incoming));
+              if (row.attachment_path) {
+                void fetchSessionHistory(sessionId, { silent: true });
+              }
             },
           )
           .on(
@@ -596,6 +626,60 @@ export function WhatsAppWidget() {
     }
   };
 
+  const handleAttachmentSelected = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !session || uploadStage !== 'idle') return;
+
+    setErrorMsg('');
+    setUploadStage('optimizing');
+    try {
+      const compressed = await compressImage(file);
+      const dataUrl = await fileToDataUrl(compressed.file);
+      setUploadStage('uploading');
+
+      const res = await fetch(
+        `/api/chat/sessions/${encodeURIComponent(session.id)}/upload`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fileName: compressed.file.name,
+            mimeType: compressed.mimeType,
+            dataBase64: dataUrl,
+            caption: draft.trim(),
+          }),
+        },
+      );
+      const data = (await res.json().catch(() => null)) as {
+        message?: ChatMessageRecord;
+        session?: ChatSessionRecord;
+        error?: string;
+      } | null;
+
+      if (!res.ok || !data?.message) {
+        setErrorMsg(data?.error || 'Could not upload photo right now.');
+        return;
+      }
+
+      setDraft('');
+      setShowWhatsAppFallback(false);
+      knownMessageIdsRef.current.add(data.message.id);
+      setMessages((prev) => mergeMessageIdempotent(prev, data.message!));
+      if (data.session) {
+        setSession(data.session);
+      } else {
+        setSession((prev) => (prev ? { ...prev, isHumanTakeover: true } : prev));
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Unable to process or upload this image.',
+      );
+    } finally {
+      setUploadStage('idle');
+    }
+  };
+
   const handleResetChat = () => {
     try {
       window.localStorage.removeItem(SESSION_STORAGE_KEY);
@@ -845,6 +929,35 @@ export function WhatsAppWidget() {
                             )}
                           </p>
                         )}
+                        {(() => {
+                          const safeImgUrl = sanitizeImageUrl(msg.attachmentUrl);
+                          if (safeImgUrl) {
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => setPreviewImageUrl(safeImgUrl)}
+                                className="mb-1.5 block overflow-hidden rounded-lg border border-black/10 bg-neutral-100 cursor-zoom-in"
+                                aria-label="View uploaded photo full size"
+                              >
+                                <img
+                                  src={safeImgUrl}
+                                  alt="Uploaded chat attachment"
+                                  loading="lazy"
+                                  decoding="async"
+                                  className="max-h-48 w-full object-cover"
+                                />
+                              </button>
+                            );
+                          }
+                          if (msg.attachmentPath) {
+                            return (
+                              <div className="mb-1.5 rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-[11px] text-neutral-500">
+                                Loading photo preview...
+                              </div>
+                            );
+                          }
+                          return null;
+                        })()}
                         <p className="whitespace-pre-wrap break-words">{msg.messageText}</p>
                         {isTrackFaq && (
                           <Link
@@ -933,22 +1046,54 @@ export function WhatsAppWidget() {
               </div>
 
               {/* Message Composer */}
+              {uploadStage !== 'idle' && (
+                <div className="flex items-center gap-2 border-t border-orange-100 bg-orange-50 px-3 py-1.5 text-[11px] font-medium text-[#C86407] shrink-0">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                  <span>
+                    {uploadStage === 'optimizing'
+                      ? 'Optimizing image...'
+                      : 'Uploading securely for our team...'}
+                  </span>
+                </div>
+              )}
               <form
                 onSubmit={(e) => void handleSendMessage(e)}
-                className="flex items-center gap-2 border-t border-neutral-200 bg-white p-2.5 shrink-0"
+                className="flex items-center gap-1.5 border-t border-neutral-200 bg-white p-2.5 shrink-0"
               >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/heic"
+                  onChange={(e) => void handleAttachmentSelected(e)}
+                  className="hidden"
+                  aria-label="Upload payment receipt or photo"
+                />
+                <button
+                  type="button"
+                  disabled={uploadStage !== 'idle'}
+                  onClick={() => fileInputRef.current?.click()}
+                  title="Upload receipt or photo"
+                  aria-label="Upload receipt or photo"
+                  className="inline-flex h-10 w-10 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-lg border border-neutral-300 bg-white text-neutral-600 hover:border-[#F68B1E] hover:bg-orange-50 hover:text-[#E0760C] disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  {uploadStage !== 'idle' ? (
+                    <Loader2 className="h-4 w-4 animate-spin text-[#F68B1E]" />
+                  ) : (
+                    <ImagePlus className="h-4 w-4" />
+                  )}
+                </button>
                 <input
                   type="text"
                   maxLength={2000}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
-                  placeholder="Type your message..."
+                  placeholder="Type a message or caption..."
                   aria-label="Type your live chat message"
-                  className="h-10 sm:h-9 flex-1 rounded-lg border border-neutral-300 px-3 text-sm sm:text-xs text-[#282828] placeholder:text-neutral-400 focus:border-[#F68B1E] focus:outline-none focus:ring-2 focus:ring-[#F68B1E]/25"
+                  className="h-10 sm:h-9 min-w-0 flex-1 rounded-lg border border-neutral-300 px-3 text-sm sm:text-xs text-[#282828] placeholder:text-neutral-400 focus:border-[#F68B1E] focus:outline-none focus:ring-2 focus:ring-[#F68B1E]/25"
                 />
                 <button
                   type="submit"
-                  disabled={sending || !draft.trim()}
+                  disabled={sending || uploadStage !== 'idle' || !draft.trim()}
                   aria-label="Send message"
                   className="inline-flex h-10 w-10 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-lg bg-[#F68B1E] text-white hover:bg-[#E0760C] disabled:opacity-50 transition-colors cursor-pointer"
                 >
@@ -957,6 +1102,32 @@ export function WhatsAppWidget() {
               </form>
             </>
           )}
+        </div>
+      )}
+
+      {/* Fullscreen Image Lightbox */}
+      {previewImageUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Image preview"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setPreviewImageUrl(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setPreviewImageUrl(null)}
+            aria-label="Close image preview"
+            className="absolute right-4 top-4 rounded-full bg-white/15 p-2 text-white hover:bg-white/25 cursor-pointer"
+          >
+            <X className="h-5 w-5" />
+          </button>
+          <img
+            src={previewImageUrl}
+            alt="Full size chat attachment"
+            className="max-h-[85vh] max-w-[92vw] rounded-lg object-contain shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          />
         </div>
       )}
 

@@ -10,10 +10,12 @@ import {
   Send,
   Sparkles,
   UserCheck,
+  X,
+  ExternalLink,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { playChatChime } from '../lib/sound';
-import { buildWhatsAppLink } from '../lib/format';
+import { buildWhatsAppLink, sanitizeImageUrl } from '../lib/format';
 import type { ChatMessageRecord, ChatSenderType, ChatSessionRecord } from '../lib/types';
 
 const CANNED_RESPONSES = [
@@ -46,6 +48,7 @@ interface RawRealtimeMessage {
   sender_role: string;
   sender_type?: string | null;
   message_text: string;
+  attachment_path?: string | null;
   created_at: string | null;
 }
 
@@ -61,7 +64,20 @@ function mergeMessageIdempotent(
   prev: ChatMessageRecord[],
   incoming: ChatMessageRecord,
 ): ChatMessageRecord[] {
-  if (prev.some((m) => m.id === incoming.id)) return prev;
+  const existingIdx = prev.findIndex((m) => m.id === incoming.id);
+  if (existingIdx !== -1) {
+    const existing = prev[existingIdx]!;
+    if (!existing.attachmentUrl && incoming.attachmentUrl) {
+      const copy = [...prev];
+      copy[existingIdx] = {
+        ...existing,
+        attachmentPath: incoming.attachmentPath ?? existing.attachmentPath,
+        attachmentUrl: incoming.attachmentUrl,
+      };
+      return copy;
+    }
+    return prev;
+  }
   return [...prev, incoming].sort((a, b) => {
     const aMs = a.createdAt ? new Date(a.createdAt).getTime() : 0;
     const bMs = b.createdAt ? new Date(b.createdAt).getTime() : 0;
@@ -111,6 +127,7 @@ export function AdminLiveSupport({
   const [sending, setSending] = useState(false);
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [updatingTakeover, setUpdatingTakeover] = useState(false);
+  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
 
   const activeSessionIdRef = useRef<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -218,6 +235,8 @@ export function AdminLiveSupport({
             senderRole: senderType === 'customer' ? 'customer' : 'admin',
             senderType,
             messageText: row.message_text || '',
+            attachmentPath: row.attachment_path || null,
+            attachmentUrl: null,
             createdAt: row.created_at || new Date().toISOString(),
           };
 
@@ -227,6 +246,9 @@ export function AdminLiveSupport({
 
           if (activeSessionIdRef.current === incoming.sessionId) {
             setMessages((prev) => mergeMessageIdempotent(prev, incoming));
+            if (row.attachment_path) {
+              void loadMessages(incoming.sessionId);
+            }
             if (incoming.senderRole === 'customer') {
               void adminFetch(
                 `/api/admin/chat/sessions/${encodeURIComponent(incoming.sessionId)}`,
@@ -261,7 +283,16 @@ export function AdminLiveSupport({
     return () => {
       void supabase?.removeChannel(channel);
     };
-  }, [adminFetch, loadSessions]);
+  }, [adminFetch, loadSessions, loadMessages]);
+
+  useEffect(() => {
+    if (!previewImageUrl) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewImageUrl(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewImageUrl]);
 
   const handleSendReply = async (e: FormEvent) => {
     e.preventDefault();
@@ -695,6 +726,39 @@ export function AdminLiveSupport({
                               )}
                             </p>
                           )}
+                          {(() => {
+                            const safeImgUrl = sanitizeImageUrl(msg.attachmentUrl);
+                            if (safeImgUrl) {
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewImageUrl(safeImgUrl)}
+                                  className="mb-1.5 block overflow-hidden rounded-lg border border-black/10 bg-neutral-100 cursor-zoom-in"
+                                  aria-label="Inspect customer attachment full size"
+                                >
+                                  <img
+                                    src={safeImgUrl}
+                                    alt="Customer uploaded receipt or photo"
+                                    loading="lazy"
+                                    decoding="async"
+                                    className="max-h-56 w-full object-cover"
+                                  />
+                                </button>
+                              );
+                            }
+                            if (msg.attachmentPath) {
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => void loadMessages(msg.sessionId)}
+                                  className="mb-1.5 rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-[11px] font-medium text-[#C86407] hover:bg-orange-50 cursor-pointer"
+                                >
+                                  Tap to load receipt photo
+                                </button>
+                              );
+                            }
+                            return null;
+                          })()}
                           <p className="whitespace-pre-wrap break-words">{msg.messageText}</p>
                           <p
                             className={`mt-1 text-right text-[10px] ${
@@ -765,6 +829,46 @@ export function AdminLiveSupport({
           )}
         </div>
       </div>
+
+      {/* Receipt / Photo Zoom Modal */}
+      {previewImageUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Customer receipt preview"
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-black/80 p-4"
+          onClick={() => setPreviewImageUrl(null)}
+        >
+          <div
+            className="flex items-center gap-2 self-end"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <a
+              href={previewImageUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex h-9 items-center gap-1.5 rounded-md bg-white/15 px-3 text-xs font-semibold text-white hover:bg-white/25"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              <span>Open Full Size</span>
+            </a>
+            <button
+              type="button"
+              onClick={() => setPreviewImageUrl(null)}
+              aria-label="Close receipt preview"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-md bg-white/15 text-white hover:bg-white/25 cursor-pointer"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+          <img
+            src={previewImageUrl}
+            alt="Full size customer attachment"
+            className="max-h-[82vh] max-w-[92vw] rounded-lg bg-white object-contain shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
     </section>
   );
 }

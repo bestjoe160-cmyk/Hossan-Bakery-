@@ -132,6 +132,7 @@ export const chatMessages = pgTable('chat_messages', {
   senderRole: text('sender_role').notNull(),
   senderType: text('sender_type').notNull().default('customer'),
   messageText: text('message_text').notNull(),
+  attachmentPath: text('attachment_path'),
   createdAt: timestamp('created_at').defaultNow(),
 });
 

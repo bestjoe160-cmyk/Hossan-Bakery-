@@ -1,33 +1,56 @@
-import { Printer, Download } from 'lucide-react';
+import { Printer, Download, Lock } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { useStore } from '../context/StoreContext';
 import { DELIVERY_OPTIONS, STORE_ADDRESS } from '../lib/constants';
 import { formatNaira, formatShortDate } from '../lib/format';
-import { downloadReceiptFile, triggerPrintReceipt } from '../lib/receipt';
+import { downloadReceiptFile, isReceiptUnlocked, triggerPrintReceipt } from '../lib/receipt';
 import type { OrderRecord } from '../lib/types';
 
 interface PrintableReceiptProps {
   order: OrderRecord;
   showActions?: boolean;
+  /** Admin-only override to preview/print unpaid internal order slips. */
+  allowUnpaid?: boolean;
 }
 
-export function PrintableReceipt({ order, showActions = true }: PrintableReceiptProps) {
+export function PrintableReceipt({
+  order,
+  showActions = true,
+  allowUnpaid = false,
+}: PrintableReceiptProps) {
   const { config, showToast } = useStore();
+  const isPaid = isReceiptUnlocked(order);
+  const canDownloadOrPrint = isPaid || allowUnpaid;
+
   const deliveryLabel =
     DELIVERY_OPTIONS.find((d) => d.id === order.deliveryMethod)?.label ||
     order.deliveryMethod;
 
   const handlePrint = () => {
+    if (!canDownloadOrPrint) return;
     const prev = document.title;
-    document.title = `Hosanna-Receipt-${order.trackingId}`;
+    document.title = isPaid
+      ? `Hosanna-Receipt-${order.trackingId}`
+      : `Hosanna-Order-Slip-${order.trackingId}`;
     triggerPrintReceipt(() => {
       document.title = prev;
     });
   };
 
   const handleDownload = () => {
-    downloadReceiptFile(order, config.storePhone);
-    showToast(`Receipt PDF ${order.trackingId} downloaded.`);
+    const ok = downloadReceiptFile(order, config.storePhone, { allowUnpaid });
+    if (!ok) {
+      showToast(
+        'Your Official Receipt will unlock once payment is verified by our team.',
+        'error',
+      );
+      return;
+    }
+    showToast(
+      isPaid
+        ? `Receipt PDF ${order.trackingId} downloaded.`
+        : `Order summary PDF ${order.trackingId} downloaded.`,
+    );
   };
 
   return (
@@ -44,8 +67,12 @@ export function PrintableReceipt({ order, showActions = true }: PrintableReceipt
           </div>
 
           <div className="text-left sm:text-right space-y-0.5">
-            <p className="text-[11px] font-semibold tracking-wider text-[#F68B1E] uppercase">
-              Official Receipt
+            <p
+              className={`text-[11px] font-semibold tracking-wider uppercase ${
+                isPaid ? 'text-emerald-700' : 'text-[#F68B1E]'
+              }`}
+            >
+              {isPaid ? 'Official Receipt' : 'Order Summary · Pending Verification'}
             </p>
             <p className="font-display text-xl font-bold text-[#282828] tabular-nums">
               {order.trackingId}
@@ -53,7 +80,11 @@ export function PrintableReceipt({ order, showActions = true }: PrintableReceipt
             <p className="text-xs text-neutral-500">
               {formatShortDate(order.createdAt)}
             </p>
-            <p className="text-xs font-medium text-[#282828]">
+            <p
+              className={`text-xs font-medium ${
+                isPaid ? 'text-emerald-700' : 'text-amber-700'
+              }`}
+            >
               {order.paymentStatus}
             </p>
             {order.paymentReference && (
@@ -149,7 +180,7 @@ export function PrintableReceipt({ order, showActions = true }: PrintableReceipt
         </div>
       </div>
 
-      {showActions && (
+      {showActions && canDownloadOrPrint && (
         <div className="no-print flex flex-wrap items-center gap-3">
           <button
             type="button"
@@ -157,7 +188,7 @@ export function PrintableReceipt({ order, showActions = true }: PrintableReceipt
             className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-[#282828] px-5 text-xs font-semibold tracking-wide text-white hover:bg-neutral-800 transition-colors cursor-pointer"
           >
             <Printer className="h-4 w-4" />
-            <span>PRINT RECEIPT</span>
+            <span>{isPaid ? 'PRINT RECEIPT' : 'PRINT ORDER SLIP'}</span>
           </button>
           <button
             type="button"
@@ -165,8 +196,19 @@ export function PrintableReceipt({ order, showActions = true }: PrintableReceipt
             className="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-neutral-300 bg-white px-4 text-xs font-semibold text-[#282828] hover:bg-neutral-100 transition-colors cursor-pointer"
           >
             <Download className="h-4 w-4" />
-            <span>Download PDF</span>
+            <span>{isPaid ? 'Download PDF' : 'Download Slip PDF'}</span>
           </button>
+        </div>
+      )}
+
+      {showActions && !canDownloadOrPrint && (
+        <div className="no-print flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+          <Lock className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+          <p className="leading-relaxed">
+            <strong>Official Receipt locked pending payment verification.</strong>{' '}
+            Once our team confirms your transfer in the Admin Dashboard, the Print and Download PDF
+            buttons will unlock automatically here on your Track Order page.
+          </p>
         </div>
       )}
     </div>

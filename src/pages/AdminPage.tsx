@@ -20,6 +20,7 @@ import {
   Download,
   Star,
   Mail,
+  CheckCircle2,
 } from 'lucide-react';
 import { ProductImage } from '../components/ProductImage';
 import { PrintableReceipt } from '../components/PrintableReceipt';
@@ -1222,6 +1223,23 @@ export function AdminPage() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {ord.paymentStatus !== 'Paid' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleUpdateOrder(
+                            ord.id,
+                            { paymentStatus: 'Paid' },
+                            `Payment approved for ${ord.trackingId}. Customer's Official Receipt is now unlocked.`,
+                          )
+                        }
+                        aria-label={`Approve payment for ${ord.trackingId}`}
+                        className="inline-flex h-9 flex-1 min-w-[140px] items-center justify-center gap-1.5 rounded-md bg-[#F68B1E] px-3 text-xs font-semibold text-white hover:bg-[#E0760C] transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <span>Approve Payment</span>
+                      </button>
+                    )}
                     <a
                       href={buildCustomerStatusWhatsAppUrl(ord)}
                       target="_blank"
@@ -1363,6 +1381,23 @@ export function AdminPage() {
                       </td>
                       <td className="px-4 py-3.5 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
+                          {ord.paymentStatus !== 'Paid' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleUpdateOrder(
+                                  ord.id,
+                                  { paymentStatus: 'Paid' },
+                                  `Payment approved for ${ord.trackingId}. Customer's Official Receipt is now unlocked.`,
+                                )
+                              }
+                              aria-label={`Approve payment for ${ord.trackingId}`}
+                              className="inline-flex h-8 items-center gap-1 rounded-md bg-[#F68B1E] px-2.5 text-[11px] font-semibold text-white hover:bg-[#E0760C] transition-colors cursor-pointer"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              <span>Approve</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => setReceiptOrder(ord)}
@@ -1996,7 +2031,7 @@ export function AdminPage() {
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <PrintableReceipt order={receiptOrder} showActions />
+            <PrintableReceipt order={receiptOrder} showActions allowUnpaid />
           </div>
         </div>
       )}

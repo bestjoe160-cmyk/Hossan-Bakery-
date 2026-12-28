@@ -868,14 +868,22 @@ export function CheckoutPage() {
               </div>
             </div>
           ) : (
-            <div className="flex items-start gap-3 rounded-lg bg-emerald-50 p-4 text-emerald-900">
-              <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />
-              <div className="text-sm">
+            <div className="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-amber-950">
+              <CheckCircle2 className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
+              <div className="text-sm space-y-1">
                 <p className="font-semibold">
-                  Order Saved — Send on WhatsApp to Confirm
+                  Order Saved — Awaiting Payment Verification
                 </p>
-                <p className="mt-0.5 text-emerald-800">
-                  Your order details are pre-filled and ready. Tap below to open WhatsApp with your complete order summary, or print/download your official receipt.
+                <p className="text-amber-900">
+                  Tap below to send your order on WhatsApp (or upload your transfer receipt inside
+                  Live Chat). Your <strong>Official Receipt PDF</strong> will unlock on the{' '}
+                  <Link
+                    to={`/track?id=${encodeURIComponent(receipt.trackingId)}`}
+                    className="font-semibold underline text-[#C86407] hover:text-[#282828]"
+                  >
+                    Track Order page
+                  </Link>{' '}
+                  as soon as our team approves your payment.
                 </p>
               </div>
             </div>

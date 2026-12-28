@@ -358,6 +358,7 @@ export interface SupabaseChatMessageRow {
   sender_role: 'customer' | 'admin' | 'ai' | string;
   sender_type?: 'customer' | 'ai' | 'admin' | string | null;
   message_text: string;
+  attachment_path?: string | null;
   created_at: string | null;
 }
 
@@ -501,6 +502,8 @@ export function serializeSupabaseChatMessage(row: SupabaseChatMessageRow) {
     senderRole: senderType === 'customer' ? ('customer' as const) : ('admin' as const),
     senderType,
     messageText: row.message_text || '',
+    attachmentPath: row.attachment_path || null,
+    attachmentUrl: null as string | null,
     createdAt: row.created_at || null,
   };
 }

@@ -132,6 +132,8 @@ export interface ChatMessageRecord {
   senderRole: ChatSenderRole;
   senderType?: ChatSenderType;
   messageText: string;
+  attachmentPath?: string | null;
+  attachmentUrl?: string | null;
   createdAt: string | null;
 }
 
