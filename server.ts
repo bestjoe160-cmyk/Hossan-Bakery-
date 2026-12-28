@@ -30,6 +30,12 @@ import {
   containsSuspiciousLink,
 } from './src/lib/chatSafety.ts';
 import {
+  createRateLimiter,
+  signChatSessionToken,
+  verifyChatSessionToken,
+  verifyPaystackWebhookSignature,
+} from './src/lib/securityServer.ts';
+import {
   formatSupabaseError,
   getSupabaseAnonClient,
   isSupabaseAuthError,
@@ -60,7 +66,79 @@ const isProduction = process.env['NODE_ENV'] === 'production';
 
 app.disable('x-powered-by');
 app.set('trust proxy', true);
-app.use(express.json({ limit: '5mb' }));
+
+// Baseline HTTP security headers (iframe-safe for preview hosting)
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('X-DNS-Prefetch-Control', 'off');
+  if (req.path.startsWith('/api/')) {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  }
+  next();
+});
+
+app.use(
+  express.json({
+    limit: '5mb',
+    verify: (req, _res, buf) => {
+      if ((req as Request).originalUrl?.startsWith('/api/webhooks/paystack')) {
+        (req as Request & { rawBody?: Buffer }).rawBody = Buffer.from(buf);
+      }
+    },
+  }),
+);
+
+// Bounded per-IP rate limiters protecting payments, order lookup, storage, and Gemini quota
+const ordersRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  keyPrefix: 'orders',
+  message: 'Too many checkout requests from your network. Please wait a few minutes and try again.',
+});
+const paystackRateLimiter = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  max: 25,
+  keyPrefix: 'paystack',
+  message: 'Too many payment attempts. Please wait a moment and try again.',
+});
+const trackOrderRateLimiter = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  max: 30,
+  keyPrefix: 'track',
+  message: 'Too many order lookup attempts. Please wait a few minutes and try again.',
+});
+const chatCreateRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  keyPrefix: 'chat-create',
+  message: 'Too many new chat sessions started. Please wait a few minutes before starting another.',
+});
+const chatMessageRateLimiter = createRateLimiter({
+  windowMs: 2 * 60 * 1000,
+  max: 30,
+  keyPrefix: 'chat-msg',
+  message: 'You are sending messages too quickly. Please pause for a few seconds.',
+});
+const chatUploadRateLimiter = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  max: 10,
+  keyPrefix: 'chat-upload',
+  message: 'Upload limit reached temporarily. Please wait a few minutes before uploading again.',
+});
+const chatAiRateLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  max: 15,
+  keyPrefix: 'chat-ai',
+  message: 'Our assistant is taking a short breather. A team member can still reply shortly.',
+});
+const chatHandoffRateLimiter = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  max: 10,
+  keyPrefix: 'chat-handoff',
+  message: 'Support has already been notified. Please wait a moment.',
+});
 
 const DELIVERY_FEES: Record<string, number> = {
   pickup: 0,
@@ -575,7 +653,7 @@ const createOrderSchema = z.object({
     .max(30),
 });
 
-app.post('/api/orders', async (req: Request, res: Response) => {
+app.post('/api/orders', ordersRateLimiter, async (req: Request, res: Response) => {
   const parsed = createOrderSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
@@ -874,7 +952,7 @@ function isTrustedPaystackUrl(rawUrl: string): boolean {
   }
 }
 
-app.post('/api/orders/initialize-paystack', async (req: Request, res: Response) => {
+app.post('/api/orders/initialize-paystack', paystackRateLimiter, async (req: Request, res: Response) => {
   const parsed = initializePaystackSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Missing or invalid order ID.' });
@@ -1008,7 +1086,7 @@ app.post('/api/orders/initialize-paystack', async (req: Request, res: Response) 
   }
 });
 
-app.post('/api/orders/bank-transfer', async (req: Request, res: Response) => {
+app.post('/api/orders/bank-transfer', paystackRateLimiter, async (req: Request, res: Response) => {
   const parsed = initializePaystackSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Missing or invalid order ID.' });
@@ -1159,7 +1237,7 @@ const verifyPaystackSchema = z.object({
   reference: z.string().trim().min(4).max(120),
 });
 
-app.post('/api/orders/verify-paystack', async (req: Request, res: Response) => {
+app.post('/api/orders/verify-paystack', paystackRateLimiter, async (req: Request, res: Response) => {
   const parsed = verifyPaystackSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Missing order ID or Paystack transaction reference.' });
@@ -1336,12 +1414,119 @@ app.post('/api/orders/verify-paystack', async (req: Request, res: Response) => {
   }
 });
 
+// Signature-verified Paystack Webhook so paid orders confirm even if customer closes browser
+app.post('/api/webhooks/paystack', async (req: Request, res: Response) => {
+  const secretKey = (process.env['PAYSTACK_SECRET_KEY'] || '').trim();
+  if (!secretKey) {
+    res.status(503).json({ error: 'Paystack webhook secret is not configured.' });
+    return;
+  }
+
+  const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
+  const signature = req.header('x-paystack-signature');
+  if (!rawBody || !verifyPaystackWebhookSignature(rawBody, signature, secretKey)) {
+    res.status(401).json({ error: 'Invalid webhook signature.' });
+    return;
+  }
+
+  try {
+    const payload = req.body as {
+      event?: string;
+      data?: {
+        reference?: string;
+        status?: string;
+        currency?: string;
+        amount?: number;
+      };
+    };
+
+    if (payload?.event !== 'charge.success') {
+      res.json({ received: true, ignored: true });
+      return;
+    }
+
+    const reference = String(payload.data?.reference || '').trim();
+    const txStatus = String(payload.data?.status || '').toLowerCase();
+    const currency = String(payload.data?.currency || '').toUpperCase();
+    const amountKobo = Number(payload.data?.amount ?? 0);
+
+    if (!reference || txStatus !== 'success' || currency !== 'NGN' || amountKobo <= 0) {
+      res.json({ received: true, ignored: true });
+      return;
+    }
+
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      const { data: existing, error: fetchErr } = await sbAdmin
+        .from('orders')
+        .select('id,total_ngn,payment_status')
+        .eq('payment_reference', reference)
+        .maybeSingle();
+      if (fetchErr) throw fetchErr;
+      if (!existing) {
+        res.json({ received: true, unmatched: true });
+        return;
+      }
+      if (existing.payment_status === 'Paid') {
+        res.json({ received: true, alreadyPaid: true });
+        return;
+      }
+      if (amountKobo < Number(existing.total_ngn || 0) * 100) {
+        console.warn(`Paystack webhook amount mismatch for ref ${reference}`);
+        res.status(400).json({ error: 'Payment amount mismatch.' });
+        return;
+      }
+      const { error: updErr } = await sbAdmin
+        .from('orders')
+        .update({
+          payment_status: 'Paid',
+          tracking_status: 'Confirmed',
+        })
+        .eq('id', existing.id);
+      if (updErr) throw updErr;
+      res.json({ received: true, verified: true });
+      return;
+    }
+
+    const [existingLocal] = await db
+      .select()
+      .from(orders)
+      .where(eq(orders.paymentReference, reference))
+      .limit(1);
+    if (!existingLocal) {
+      res.json({ received: true, unmatched: true });
+      return;
+    }
+    if (existingLocal.paymentStatus === 'Paid') {
+      res.json({ received: true, alreadyPaid: true });
+      return;
+    }
+    if (amountKobo < existingLocal.totalNgn * 100) {
+      console.warn(`Paystack webhook amount mismatch for ref ${reference}`);
+      res.status(400).json({ error: 'Payment amount mismatch.' });
+      return;
+    }
+    await db
+      .update(orders)
+      .set({
+        paymentStatus: 'Paid',
+        trackingStatus: 'Confirmed',
+      })
+      .where(eq(orders.id, existingLocal.id));
+
+    res.json({ received: true, verified: true });
+  } catch (error) {
+    console.error('Paystack webhook processing error:', error);
+    res.status(500).json({ error: 'Unable to process webhook.' });
+  }
+});
+
 const trackOrderSchema = z.object({
   trackingId: z.string().trim().min(4).max(32),
   phone: z.string().trim().min(7).max(25),
 });
 
-app.post('/api/track-order', async (req: Request, res: Response) => {
+app.post('/api/track-order', trackOrderRateLimiter, async (req: Request, res: Response) => {
   const parsed = trackOrderSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Enter both your Order ID (e.g., HSN-1042) and phone number.' });
@@ -1686,6 +1871,7 @@ async function hydrateChatMessagesWithAttachmentUrls<
   sessionId: string,
   messages: T[],
   viewer: 'customer' | 'admin',
+  customerToken?: string,
 ): Promise<T[]> {
   if (messages.length === 0) return messages;
   const storagePaths: string[] = [];
@@ -1717,17 +1903,35 @@ async function hydrateChatMessagesWithAttachmentUrls<
     if (m.attachmentPath.startsWith('local:')) {
       const mediaId = Number(m.attachmentPath.slice('local:'.length));
       if (Number.isInteger(mediaId) && mediaId > 0) {
-        const base =
-          viewer === 'admin'
-            ? `/api/admin/chat/sessions/${encodeURIComponent(sessionId)}/attachments/${mediaId}`
-            : `/api/chat/sessions/${encodeURIComponent(sessionId)}/attachments/${mediaId}`;
-        return { ...m, attachmentUrl: base };
+        if (viewer === 'admin') {
+          return {
+            ...m,
+            attachmentUrl: `/api/admin/chat/sessions/${encodeURIComponent(sessionId)}/attachments/${mediaId}`,
+          };
+        }
+        const tokenQuery = customerToken ? `?token=${encodeURIComponent(customerToken)}` : '';
+        return {
+          ...m,
+          attachmentUrl: `/api/chat/sessions/${encodeURIComponent(sessionId)}/attachments/${mediaId}${tokenQuery}`,
+        };
       }
       return m;
     }
     const signedUrl = signedMap.get(m.attachmentPath) || null;
     return { ...m, attachmentUrl: signedUrl };
   });
+}
+
+function verifyCustomerChatRequestToken(req: Request, res: Response, sessionId: string): string | null {
+  const token = (req.header('x-chat-token') || String(req.query['token'] || '')).trim();
+  if (!verifyChatSessionToken(sessionId, token)) {
+    res.status(401).json({
+      error: 'Chat session expired. Please start a new chat.',
+      code: 'CHAT_TOKEN_INVALID',
+    });
+    return null;
+  }
+  return token;
 }
 
 const activeAutoReplySessions = new Set<string>();
@@ -1979,7 +2183,7 @@ app.post('/api/feedback', async (req: Request, res: Response) => {
   }
 });
 
-app.post('/api/chat/sessions', async (req: Request, res: Response) => {
+app.post('/api/chat/sessions', chatCreateRateLimiter, async (req: Request, res: Response) => {
   const parsed = createChatSessionSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid chat details.' });
@@ -2036,7 +2240,11 @@ app.post('/api/chat/sessions', async (req: Request, res: Response) => {
         createdMessages.push(serializeSupabaseChatMessage(msgRow as SupabaseChatMessageRow));
       }
 
-      res.status(201).json({ session: serializedSession, messages: createdMessages });
+      res.status(201).json({
+        session: serializedSession,
+        messages: createdMessages,
+        sessionToken: signChatSessionToken(serializedSession.id),
+      });
       return;
     }
 
@@ -2067,9 +2275,11 @@ app.post('/api/chat/sessions', async (req: Request, res: Response) => {
       createdMessages.push(serializeDrizzleChatMessage(msgRow!));
     }
 
+    const serializedLocalSession = serializeDrizzleChatSession(sessionRow!);
     res.status(201).json({
-      session: serializeDrizzleChatSession(sessionRow!),
+      session: serializedLocalSession,
       messages: createdMessages,
+      sessionToken: signChatSessionToken(serializedLocalSession.id),
     });
   } catch (error) {
     console.error('Create chat session failed:', error);
@@ -2085,6 +2295,8 @@ app.get('/api/chat/sessions/:id', async (req: Request, res: Response) => {
     return;
   }
   const sessionId = idParsed.data;
+  const chatToken = verifyCustomerChatRequestToken(req, res, sessionId);
+  if (!chatToken) return;
 
   try {
     const sbAdmin = await resolveSupabaseAdminClient();
@@ -2119,6 +2331,7 @@ app.get('/api/chat/sessions/:id', async (req: Request, res: Response) => {
         sessionId,
         ((msgRows || []) as SupabaseChatMessageRow[]).map(serializeSupabaseChatMessage),
         'customer',
+        chatToken,
       );
 
       res.json({
@@ -2147,6 +2360,7 @@ app.get('/api/chat/sessions/:id', async (req: Request, res: Response) => {
       sessionId,
       msgRows.map(serializeDrizzleChatMessage),
       'customer',
+      chatToken,
     );
 
     res.json({
@@ -2159,18 +2373,19 @@ app.get('/api/chat/sessions/:id', async (req: Request, res: Response) => {
   }
 });
 
-app.post('/api/chat/sessions/:id/messages', async (req: Request, res: Response) => {
+app.post('/api/chat/sessions/:id/messages', chatMessageRateLimiter, async (req: Request, res: Response) => {
   const idParsed = uuidParamSchema.safeParse(req.params['id']);
   if (!idParsed.success) {
     res.status(400).json({ error: 'Invalid chat session ID.' });
     return;
   }
+  const sessionId = idParsed.data;
+  if (!verifyCustomerChatRequestToken(req, res, sessionId)) return;
   const parsed = chatMessageBodySchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid message.' });
     return;
   }
-  const sessionId = idParsed.data;
   const { messageText } = parsed.data;
   if (containsSuspiciousLink(messageText)) {
     res.status(400).json({ error: CHAT_LINK_BLOCKED_MESSAGE });
@@ -2273,12 +2488,15 @@ app.post('/api/chat/sessions/:id/messages', async (req: Request, res: Response) 
 });
 
 // Upload a private image (e.g. bank transfer receipt or custom cake photo) in live chat
-app.post('/api/chat/sessions/:id/upload', async (req: Request, res: Response) => {
+app.post('/api/chat/sessions/:id/upload', chatUploadRateLimiter, async (req: Request, res: Response) => {
   const idParsed = uuidParamSchema.safeParse(req.params['id']);
   if (!idParsed.success) {
     res.status(400).json({ error: 'Invalid chat session ID.' });
     return;
   }
+  const sessionId = idParsed.data;
+  const chatToken = verifyCustomerChatRequestToken(req, res, sessionId);
+  if (!chatToken) return;
   const parsed = chatAttachmentUploadSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
@@ -2287,7 +2505,6 @@ app.post('/api/chat/sessions/:id/upload', async (req: Request, res: Response) =>
     return;
   }
 
-  const sessionId = idParsed.data;
   const rawBase64 = parsed.data.dataBase64.replace(/^data:[^;]+;base64,/, '');
   const buffer = Buffer.from(rawBase64, 'base64');
   if (buffer.length === 0 || buffer.length > MAX_UPLOAD_BYTES) {
@@ -2474,6 +2691,7 @@ app.post('/api/chat/sessions/:id/upload', async (req: Request, res: Response) =>
       sessionId,
       [serializeDrizzleChatMessage(msgRow!)],
       'customer',
+      chatToken,
     );
 
     res.status(201).json({
@@ -2494,6 +2712,7 @@ app.get('/api/chat/sessions/:id/attachments/:mediaId', async (req: Request, res:
     res.status(400).send('Invalid attachment request');
     return;
   }
+  if (!verifyCustomerChatRequestToken(req, res, idParsed.data)) return;
   try {
     const [media] = await db
       .select()
@@ -2554,13 +2773,14 @@ app.get(
 );
 
 // Zero-cost human handoff endpoint triggered by the "Speak to Admin" quick button
-app.post('/api/chat/sessions/:id/handoff', async (req: Request, res: Response) => {
+app.post('/api/chat/sessions/:id/handoff', chatHandoffRateLimiter, async (req: Request, res: Response) => {
   const idParsed = uuidParamSchema.safeParse(req.params['id']);
   if (!idParsed.success) {
     res.status(400).json({ error: 'Invalid chat session ID.' });
     return;
   }
   const sessionId = idParsed.data;
+  if (!verifyCustomerChatRequestToken(req, res, sessionId)) return;
   const nowIso = new Date().toISOString();
   const handoffNotice =
     'I have notified our support team in Auchi. A team member will join this chat shortly to assist you personally!';
@@ -2689,7 +2909,7 @@ app.post('/api/chat/sessions/:id/handoff', async (req: Request, res: Response) =
 });
 
 // Server-side AI auto-reply powered by Gemini 3.5 Flash Lite + live product catalog
-app.post('/api/chat/auto-reply', async (req: Request, res: Response) => {
+app.post('/api/chat/auto-reply', chatAiRateLimiter, async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
   const parsed = autoReplySchema.safeParse(req.body);
   if (!parsed.success) {
@@ -2698,6 +2918,7 @@ app.post('/api/chat/auto-reply', async (req: Request, res: Response) => {
   }
 
   const { sessionId } = parsed.data;
+  if (!verifyCustomerChatRequestToken(req, res, sessionId)) return;
   if (activeAutoReplySessions.has(sessionId)) {
     res.json({ skipped: true, reason: 'already_processing' });
     return;

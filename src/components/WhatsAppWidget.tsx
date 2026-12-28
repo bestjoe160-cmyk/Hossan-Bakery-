@@ -21,6 +21,7 @@ import { CHAT_LINK_BLOCKED_MESSAGE, containsSuspiciousLink } from '../lib/chatSa
 import type { ChatMessageRecord, ChatSenderType, ChatSessionRecord } from '../lib/types';
 
 const SESSION_STORAGE_KEY = 'hosanna_live_chat_session_id';
+const SESSION_TOKEN_STORAGE_KEY = 'hosanna_live_chat_session_token';
 const NO_REPLY_FALLBACK_MS = 2 * 60 * 1000; // 2 minutes
 const POLL_INTERVAL_MS = 4500; // Fallback sync for strict RLS when anon Realtime is blocked
 
@@ -121,6 +122,7 @@ export function WhatsAppWidget() {
 
   const openRef = useRef(open);
   const activeSessionIdRef = useRef<string | null>(null);
+  const sessionTokenRef = useRef<string>('');
   const knownMessageIdsRef = useRef<Set<string>>(new Set());
   const isFetchingHistoryRef = useRef(false);
   const endOfMessagesRef = useRef<HTMLDivElement>(null);
@@ -177,6 +179,9 @@ export function WhatsAppWidget() {
       try {
         const res = await fetch(`/api/chat/sessions/${encodeURIComponent(sessionId)}`, {
           cache: 'no-store',
+          headers: sessionTokenRef.current
+            ? { 'x-chat-token': sessionTokenRef.current }
+            : undefined,
         });
 
         // Ignore stale responses if the user started or reset to a different session
@@ -187,13 +192,15 @@ export function WhatsAppWidget() {
           return;
         }
 
-        if (res.status === 404) {
+        if (res.status === 404 || res.status === 401) {
           try {
             window.localStorage.removeItem(SESSION_STORAGE_KEY);
+            window.localStorage.removeItem(SESSION_TOKEN_STORAGE_KEY);
           } catch {
             // ignore storage errors
           }
           activeSessionIdRef.current = null;
+          sessionTokenRef.current = '';
           knownMessageIdsRef.current.clear();
           setSession(null);
           setMessages([]);
@@ -289,14 +296,25 @@ export function WhatsAppWidget() {
   useEffect(() => {
     if (pathname.startsWith('/admin')) return;
     let savedId = '';
+    let savedToken = '';
     try {
       savedId = window.localStorage.getItem(SESSION_STORAGE_KEY) || '';
+      savedToken = window.localStorage.getItem(SESSION_TOKEN_STORAGE_KEY) || '';
     } catch {
       savedId = '';
+      savedToken = '';
     }
-    if (savedId) {
+    if (savedId && savedToken) {
       activeSessionIdRef.current = savedId;
+      sessionTokenRef.current = savedToken;
       void fetchSessionHistory(savedId);
+    } else if (savedId && !savedToken) {
+      // Clear legacy pre-token session so the customer starts fresh with a signed session
+      try {
+        window.localStorage.removeItem(SESSION_STORAGE_KEY);
+      } catch {
+        // ignore storage errors
+      }
     }
   }, [pathname, fetchSessionHistory]);
 
@@ -464,20 +482,23 @@ export function WhatsAppWidget() {
       const data = (await res.json().catch(() => null)) as {
         session?: ChatSessionRecord;
         messages?: ChatMessageRecord[];
+        sessionToken?: string;
         error?: string;
       } | null;
 
-      if (!res.ok || !data?.session) {
+      if (!res.ok || !data?.session || !data.sessionToken) {
         setErrorMsg(data?.error || 'Could not start live chat right now.');
         return;
       }
 
       try {
         window.localStorage.setItem(SESSION_STORAGE_KEY, data.session.id);
+        window.localStorage.setItem(SESSION_TOKEN_STORAGE_KEY, data.sessionToken);
       } catch {
         // ignore storage errors
       }
       activeSessionIdRef.current = data.session.id;
+      sessionTokenRef.current = data.sessionToken;
       knownMessageIdsRef.current = new Set((data.messages || []).map((m) => m.id));
       setSession(data.session);
       setMessages(data.messages || []);
@@ -499,7 +520,10 @@ export function WhatsAppWidget() {
     try {
       const res = await fetch('/api/chat/auto-reply', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(sessionTokenRef.current ? { 'x-chat-token': sessionTokenRef.current } : {}),
+        },
         body: JSON.stringify({ sessionId, messageText }),
       });
       const data = (await res.json().catch(() => null)) as {
@@ -564,12 +588,20 @@ export function WhatsAppWidget() {
     try {
       const res = await fetch(`/api/chat/sessions/${encodeURIComponent(session.id)}/handoff`, {
         method: 'POST',
+        headers: sessionTokenRef.current
+          ? { 'x-chat-token': sessionTokenRef.current }
+          : undefined,
       });
       const data = (await res.json().catch(() => null)) as {
         message?: ChatMessageRecord;
         session?: ChatSessionRecord;
         error?: string;
       } | null;
+      if (res.status === 401) {
+        handleResetChat();
+        setErrorMsg('Chat session expired. Please start a new chat.');
+        return;
+      }
       if (!res.ok || !data?.message) {
         setErrorMsg(data?.error || 'Could not alert support right now.');
         return;
@@ -604,7 +636,10 @@ export function WhatsAppWidget() {
     try {
       const res = await fetch(`/api/chat/sessions/${encodeURIComponent(session.id)}/messages`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(sessionTokenRef.current ? { 'x-chat-token': sessionTokenRef.current } : {}),
+        },
         body: JSON.stringify({ messageText: textClean }),
       });
       const data = (await res.json().catch(() => null)) as {
@@ -613,6 +648,11 @@ export function WhatsAppWidget() {
         error?: string;
       } | null;
 
+      if (res.status === 401) {
+        handleResetChat();
+        setErrorMsg('Chat session expired. Please start a new chat.');
+        return;
+      }
       if (!res.ok || !data?.message) {
         setErrorMsg(data?.error || 'Message could not be sent.');
         return;
@@ -655,7 +695,10 @@ export function WhatsAppWidget() {
         `/api/chat/sessions/${encodeURIComponent(session.id)}/upload`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(sessionTokenRef.current ? { 'x-chat-token': sessionTokenRef.current } : {}),
+          },
           body: JSON.stringify({
             fileName: compressed.file.name,
             mimeType: compressed.mimeType,
@@ -670,6 +713,11 @@ export function WhatsAppWidget() {
         error?: string;
       } | null;
 
+      if (res.status === 401) {
+        handleResetChat();
+        setErrorMsg('Chat session expired. Please start a new chat.');
+        return;
+      }
       if (!res.ok || !data?.message) {
         setErrorMsg(data?.error || 'Could not upload photo right now.');
         return;
@@ -696,10 +744,12 @@ export function WhatsAppWidget() {
   const handleResetChat = () => {
     try {
       window.localStorage.removeItem(SESSION_STORAGE_KEY);
+      window.localStorage.removeItem(SESSION_TOKEN_STORAGE_KEY);
     } catch {
       // ignore storage errors
     }
     activeSessionIdRef.current = null;
+    sessionTokenRef.current = '';
     knownMessageIdsRef.current.clear();
     setSession(null);
     setMessages([]);
