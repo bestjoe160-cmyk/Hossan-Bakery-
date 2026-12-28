@@ -26,6 +26,10 @@ import {
 } from './src/middleware/auth.ts';
 import { getGeminiClient } from './src/lib/geminiServer.ts';
 import {
+  CHAT_LINK_BLOCKED_MESSAGE,
+  containsSuspiciousLink,
+} from './src/lib/chatSafety.ts';
+import {
   formatSupabaseError,
   getSupabaseAnonClient,
   isSupabaseAuthError,
@@ -1983,6 +1987,10 @@ app.post('/api/chat/sessions', async (req: Request, res: Response) => {
   }
 
   const { customerName, customerPhone, initialMessage } = parsed.data;
+  if (containsSuspiciousLink(customerName) || containsSuspiciousLink(initialMessage)) {
+    res.status(400).json({ error: CHAT_LINK_BLOCKED_MESSAGE });
+    return;
+  }
   const hasInitial = initialMessage.length > 0;
   const nowIso = new Date().toISOString();
 
@@ -2164,6 +2172,10 @@ app.post('/api/chat/sessions/:id/messages', async (req: Request, res: Response) 
   }
   const sessionId = idParsed.data;
   const { messageText } = parsed.data;
+  if (containsSuspiciousLink(messageText)) {
+    res.status(400).json({ error: CHAT_LINK_BLOCKED_MESSAGE });
+    return;
+  }
   const nowIso = new Date().toISOString();
 
   try {
@@ -2288,6 +2300,10 @@ app.post('/api/chat/sessions/:id/upload', async (req: Request, res: Response) =>
   }
 
   const caption = (parsed.data.caption || '').trim();
+  if (containsSuspiciousLink(caption)) {
+    res.status(400).json({ error: CHAT_LINK_BLOCKED_MESSAGE });
+    return;
+  }
   const displayText = caption || 'Payment receipt / photo uploaded';
   const summaryText = caption ? `Photo: ${caption}` : 'Sent a photo for review';
   const nowIso = new Date().toISOString();

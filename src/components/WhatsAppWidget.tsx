@@ -17,6 +17,7 @@ import { STORE_NAME } from '../lib/constants';
 import { supabase } from '../lib/supabase';
 import { playChatChime } from '../lib/sound';
 import { compressImage, fileToDataUrl } from '../utils/compressImage';
+import { CHAT_LINK_BLOCKED_MESSAGE, containsSuspiciousLink } from '../lib/chatSafety';
 import type { ChatMessageRecord, ChatSenderType, ChatSessionRecord } from '../lib/types';
 
 const SESSION_STORAGE_KEY = 'hosanna_live_chat_session_id';
@@ -443,6 +444,10 @@ export function WhatsAppWidget() {
       return;
     }
     const textClean = (presetText ?? firstMessage).trim();
+    if (containsSuspiciousLink(nameClean) || containsSuspiciousLink(textClean)) {
+      setErrorMsg(CHAT_LINK_BLOCKED_MESSAGE);
+      return;
+    }
 
     setStarting(true);
     setErrorMsg('');
@@ -589,6 +594,10 @@ export function WhatsAppWidget() {
     if (!session) return;
     const textClean = (customText ?? draft).trim();
     if (!textClean || sending) return;
+    if (containsSuspiciousLink(textClean)) {
+      setErrorMsg(CHAT_LINK_BLOCKED_MESSAGE);
+      return;
+    }
 
     setSending(true);
     setErrorMsg('');
@@ -630,6 +639,10 @@ export function WhatsAppWidget() {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !session || uploadStage !== 'idle') return;
+    if (containsSuspiciousLink(draft.trim())) {
+      setErrorMsg(CHAT_LINK_BLOCKED_MESSAGE);
+      return;
+    }
 
     setErrorMsg('');
     setUploadStage('optimizing');

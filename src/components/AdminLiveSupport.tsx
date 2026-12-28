@@ -12,10 +12,12 @@ import {
   UserCheck,
   X,
   ExternalLink,
+  ShieldAlert,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { playChatChime } from '../lib/sound';
 import { buildWhatsAppLink, sanitizeImageUrl } from '../lib/format';
+import { containsSuspiciousLink } from '../lib/chatSafety';
 import type { ChatMessageRecord, ChatSenderType, ChatSessionRecord } from '../lib/types';
 
 const CANNED_RESPONSES = [
@@ -760,6 +762,12 @@ export function AdminLiveSupport({
                             return null;
                           })()}
                           <p className="whitespace-pre-wrap break-words">{msg.messageText}</p>
+                          {isCustomer && containsSuspiciousLink(msg.messageText) && (
+                            <p className="mt-1.5 inline-flex items-center gap-1 rounded border border-red-200 bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-700">
+                              <ShieldAlert className="h-3 w-3 shrink-0" />
+                              <span>Contains link-like text — do not open</span>
+                            </p>
+                          )}
                           <p
                             className={`mt-1 text-right text-[10px] ${
                               isAi
