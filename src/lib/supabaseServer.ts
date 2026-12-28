@@ -345,6 +345,7 @@ export interface SupabaseChatSessionRow {
   customer_name: string;
   customer_phone: string;
   status: 'open' | 'resolved' | string;
+  is_human_takeover?: boolean | null;
   last_message: string;
   unread_admin: number;
   updated_at: string | null;
@@ -354,7 +355,8 @@ export interface SupabaseChatSessionRow {
 export interface SupabaseChatMessageRow {
   id: string;
   session_id: string;
-  sender_role: 'customer' | 'admin' | string;
+  sender_role: 'customer' | 'admin' | 'ai' | string;
+  sender_type?: 'customer' | 'ai' | 'admin' | string | null;
   message_text: string;
   created_at: string | null;
 }
@@ -476,6 +478,7 @@ export function serializeSupabaseChatSession(row: SupabaseChatSessionRow) {
     customerName: row.customer_name,
     customerPhone: row.customer_phone || '',
     status: row.status === 'resolved' ? ('resolved' as const) : ('open' as const),
+    isHumanTakeover: Boolean(row.is_human_takeover),
     lastMessage: row.last_message || '',
     unreadAdmin: Number(row.unread_admin || 0),
     updatedAt: row.updated_at || null,
@@ -484,10 +487,19 @@ export function serializeSupabaseChatSession(row: SupabaseChatSessionRow) {
 }
 
 export function serializeSupabaseChatMessage(row: SupabaseChatMessageRow) {
+  const senderType =
+    row.sender_type === 'ai' || row.sender_type === 'admin' || row.sender_type === 'customer'
+      ? row.sender_type
+      : row.sender_role === 'ai'
+        ? ('ai' as const)
+        : row.sender_role === 'admin'
+          ? ('admin' as const)
+          : ('customer' as const);
   return {
     id: row.id,
     sessionId: row.session_id,
-    senderRole: row.sender_role === 'admin' ? ('admin' as const) : ('customer' as const),
+    senderRole: senderType === 'customer' ? ('customer' as const) : ('admin' as const),
+    senderType,
     messageText: row.message_text || '',
     createdAt: row.created_at || null,
   };

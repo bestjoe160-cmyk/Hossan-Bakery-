@@ -24,6 +24,7 @@ import {
   requireAdmin,
   type AuthRequest,
 } from './src/middleware/auth.ts';
+import { getGeminiClient } from './src/lib/geminiServer.ts';
 import {
   formatSupabaseError,
   getSupabaseAnonClient,
@@ -1549,7 +1550,57 @@ const chatMessageBodySchema = z.object({
 const updateChatSessionSchema = z.object({
   status: z.enum(['open', 'resolved']).optional(),
   clearUnread: z.boolean().optional(),
+  isHumanTakeover: z.boolean().optional(),
 });
+
+const autoReplySchema = z.object({
+  sessionId: z.string().uuid('Invalid chat session ID.'),
+  messageText: z.string().trim().max(2000).optional(),
+});
+
+function isMissingAiChatColumnError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const rec = error as { code?: unknown; message?: unknown };
+  const code = String(rec.code || '');
+  const message = String(rec.message || '').toLowerCase();
+  if (code !== '42703' && code !== 'PGRST204' && !message.includes('column')) return false;
+  return message.includes('is_human_takeover') || message.includes('sender_type');
+}
+
+function serializeDrizzleChatSession(row: typeof chatSessions.$inferSelect) {
+  return {
+    id: row.id,
+    customerName: row.customerName,
+    customerPhone: row.customerPhone,
+    status: row.status === 'resolved' ? ('resolved' as const) : ('open' as const),
+    isHumanTakeover: Boolean(row.isHumanTakeover),
+    lastMessage: row.lastMessage,
+    unreadAdmin: row.unreadAdmin,
+    updatedAt: row.updatedAt ? row.updatedAt.toISOString() : null,
+    createdAt: row.createdAt ? row.createdAt.toISOString() : null,
+  };
+}
+
+function serializeDrizzleChatMessage(row: typeof chatMessages.$inferSelect) {
+  const senderType =
+    row.senderType === 'ai' || row.senderType === 'admin' || row.senderType === 'customer'
+      ? row.senderType
+      : row.senderRole === 'ai'
+        ? ('ai' as const)
+        : row.senderRole === 'admin'
+          ? ('admin' as const)
+          : ('customer' as const);
+  return {
+    id: row.id,
+    sessionId: row.sessionId,
+    senderRole: senderType === 'customer' ? ('customer' as const) : ('admin' as const),
+    senderType,
+    messageText: row.messageText,
+    createdAt: row.createdAt ? row.createdAt.toISOString() : null,
+  };
+}
+
+const activeAutoReplySessions = new Set<string>();
 
 function isMissingChatTableError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
@@ -1875,29 +1926,15 @@ app.post('/api/chat/sessions', async (req: Request, res: Response) => {
         .values({
           sessionId: sessionRow!.id,
           senderRole: 'customer',
+          senderType: 'customer',
           messageText: initialMessage,
         })
         .returning();
-      createdMessages.push({
-        id: msgRow!.id,
-        sessionId: msgRow!.sessionId,
-        senderRole: 'customer' as const,
-        messageText: msgRow!.messageText,
-        createdAt: msgRow!.createdAt ? msgRow!.createdAt.toISOString() : null,
-      });
+      createdMessages.push(serializeDrizzleChatMessage(msgRow!));
     }
 
     res.status(201).json({
-      session: {
-        id: sessionRow!.id,
-        customerName: sessionRow!.customerName,
-        customerPhone: sessionRow!.customerPhone,
-        status: sessionRow!.status === 'resolved' ? 'resolved' : 'open',
-        lastMessage: sessionRow!.lastMessage,
-        unreadAdmin: sessionRow!.unreadAdmin,
-        updatedAt: sessionRow!.updatedAt ? sessionRow!.updatedAt.toISOString() : null,
-        createdAt: sessionRow!.createdAt ? sessionRow!.createdAt.toISOString() : null,
-      },
+      session: serializeDrizzleChatSession(sessionRow!),
       messages: createdMessages,
     });
   } catch (error) {
@@ -1965,23 +2002,8 @@ app.get('/api/chat/sessions/:id', async (req: Request, res: Response) => {
       .orderBy(asc(chatMessages.createdAt));
 
     res.json({
-      session: {
-        id: sessionRow.id,
-        customerName: sessionRow.customerName,
-        customerPhone: sessionRow.customerPhone,
-        status: sessionRow.status === 'resolved' ? 'resolved' : 'open',
-        lastMessage: sessionRow.lastMessage,
-        unreadAdmin: sessionRow.unreadAdmin,
-        updatedAt: sessionRow.updatedAt ? sessionRow.updatedAt.toISOString() : null,
-        createdAt: sessionRow.createdAt ? sessionRow.createdAt.toISOString() : null,
-      },
-      messages: msgRows.map((m) => ({
-        id: m.id,
-        sessionId: m.sessionId,
-        senderRole: m.senderRole === 'admin' ? ('admin' as const) : ('customer' as const),
-        messageText: m.messageText,
-        createdAt: m.createdAt ? m.createdAt.toISOString() : null,
-      })),
+      session: serializeDrizzleChatSession(sessionRow),
+      messages: msgRows.map(serializeDrizzleChatMessage),
     });
   } catch (error) {
     console.error('Fetch chat session failed:', error);
@@ -2072,6 +2094,7 @@ app.post('/api/chat/sessions/:id/messages', async (req: Request, res: Response) 
       .values({
         sessionId,
         senderRole: 'customer',
+        senderType: 'customer',
         messageText,
       })
       .returning();
@@ -2088,27 +2111,545 @@ app.post('/api/chat/sessions/:id/messages', async (req: Request, res: Response) 
       .returning();
 
     res.status(201).json({
-      message: {
-        id: msgRow!.id,
-        sessionId: msgRow!.sessionId,
-        senderRole: 'customer' as const,
-        messageText: msgRow!.messageText,
-        createdAt: msgRow!.createdAt ? msgRow!.createdAt.toISOString() : null,
-      },
-      session: {
-        id: updatedSession!.id,
-        customerName: updatedSession!.customerName,
-        customerPhone: updatedSession!.customerPhone,
-        status: updatedSession!.status === 'resolved' ? 'resolved' : 'open',
-        lastMessage: updatedSession!.lastMessage,
-        unreadAdmin: updatedSession!.unreadAdmin,
-        updatedAt: updatedSession!.updatedAt ? updatedSession!.updatedAt.toISOString() : null,
-        createdAt: updatedSession!.createdAt ? updatedSession!.createdAt.toISOString() : null,
-      },
+      message: serializeDrizzleChatMessage(msgRow!),
+      session: serializeDrizzleChatSession(updatedSession!),
     });
   } catch (error) {
     console.error('Send customer chat message failed:', error);
     res.status(500).json({ error: 'Unable to send message right now.' });
+  }
+});
+
+// Zero-cost human handoff endpoint triggered by the "Speak to Admin" quick button
+app.post('/api/chat/sessions/:id/handoff', async (req: Request, res: Response) => {
+  const idParsed = uuidParamSchema.safeParse(req.params['id']);
+  if (!idParsed.success) {
+    res.status(400).json({ error: 'Invalid chat session ID.' });
+    return;
+  }
+  const sessionId = idParsed.data;
+  const nowIso = new Date().toISOString();
+  const handoffNotice =
+    'I have notified our support team in Auchi. A team member will join this chat shortly to assist you personally!';
+
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    if (sbAdmin) {
+      const { data: sessionRow, error: sessError } = await sbAdmin
+        .from('chat_sessions')
+        .select('*')
+        .eq('id', sessionId)
+        .maybeSingle();
+      if (sessError) {
+        if (isMissingChatTableError(sessError)) {
+          res.status(409).json({
+            error: 'Live chat tables are not set up yet. Run the chat SQL setup in Supabase.',
+          });
+          return;
+        }
+        throw sessError;
+      }
+      if (!sessionRow) {
+        res.status(404).json({ error: 'Chat session not found.' });
+        return;
+      }
+
+      const insertPayload: Record<string, unknown> = {
+        session_id: sessionId,
+        sender_role: 'admin',
+        sender_type: 'ai',
+        message_text: handoffNotice,
+      };
+      let { data: msgRow, error: msgError } = await sbAdmin
+        .from('chat_messages')
+        .insert(insertPayload)
+        .select('*')
+        .single();
+      if (msgError && isMissingAiChatColumnError(msgError)) {
+        delete insertPayload['sender_type'];
+        const retry = await sbAdmin
+          .from('chat_messages')
+          .insert(insertPayload)
+          .select('*')
+          .single();
+        msgRow = retry.data;
+        msgError = retry.error;
+      }
+      if (msgError) throw msgError;
+
+      const nextUnread = Number((sessionRow as SupabaseChatSessionRow).unread_admin || 0) + 1;
+      const updPayload: Record<string, unknown> = {
+        is_human_takeover: true,
+        status: 'open',
+        last_message: 'Customer requested a human admin',
+        unread_admin: nextUnread,
+        updated_at: nowIso,
+      };
+      let { data: updatedSession, error: updError } = await sbAdmin
+        .from('chat_sessions')
+        .update(updPayload)
+        .eq('id', sessionId)
+        .select('*')
+        .single();
+      if (updError && isMissingAiChatColumnError(updError)) {
+        delete updPayload['is_human_takeover'];
+        const retry = await sbAdmin
+          .from('chat_sessions')
+          .update(updPayload)
+          .eq('id', sessionId)
+          .select('*')
+          .single();
+        updatedSession = retry.data;
+        updError = retry.error;
+      }
+      if (updError) throw updError;
+
+      res.status(201).json({
+        message: serializeSupabaseChatMessage(msgRow as SupabaseChatMessageRow),
+        session: {
+          ...serializeSupabaseChatSession(updatedSession as SupabaseChatSessionRow),
+          isHumanTakeover: true,
+        },
+      });
+      return;
+    }
+
+    const [sessionRow] = await db
+      .select()
+      .from(chatSessions)
+      .where(eq(chatSessions.id, sessionId));
+    if (!sessionRow) {
+      res.status(404).json({ error: 'Chat session not found.' });
+      return;
+    }
+
+    const [msgRow] = await db
+      .insert(chatMessages)
+      .values({
+        sessionId,
+        senderRole: 'admin',
+        senderType: 'ai',
+        messageText: handoffNotice,
+      })
+      .returning();
+
+    const [updatedSession] = await db
+      .update(chatSessions)
+      .set({
+        isHumanTakeover: true,
+        status: 'open',
+        lastMessage: 'Customer requested a human admin',
+        unreadAdmin: (sessionRow.unreadAdmin || 0) + 1,
+        updatedAt: new Date(),
+      })
+      .where(eq(chatSessions.id, sessionId))
+      .returning();
+
+    res.status(201).json({
+      message: serializeDrizzleChatMessage(msgRow!),
+      session: serializeDrizzleChatSession(updatedSession!),
+    });
+  } catch (error) {
+    console.error('Chat handoff failed:', error);
+    res.status(500).json({ error: 'Unable to notify support team right now.' });
+  }
+});
+
+// Server-side AI auto-reply powered by Gemini 3.5 Flash Lite + live product catalog
+app.post('/api/chat/auto-reply', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const parsed = autoReplySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid auto-reply request.' });
+    return;
+  }
+
+  const { sessionId } = parsed.data;
+  if (activeAutoReplySessions.has(sessionId)) {
+    res.json({ skipped: true, reason: 'already_processing' });
+    return;
+  }
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'AI assistant is not configured yet. Our support team will reply shortly.',
+    });
+    return;
+  }
+
+  activeAutoReplySessions.add(sessionId);
+  try {
+    const sbAdmin = await resolveSupabaseAdminClient();
+    const sbRead = sbAdmin || getSupabaseAnonClient();
+    let sessionObj: ReturnType<typeof serializeSupabaseChatSession> | null = null;
+    let historyMessages: Array<{ senderType: 'customer' | 'ai' | 'admin'; messageText: string }> = [];
+
+    if (sbAdmin) {
+      const { data: sessionRow, error: sessError } = await sbAdmin
+        .from('chat_sessions')
+        .select('*')
+        .eq('id', sessionId)
+        .maybeSingle();
+      if (sessError) {
+        if (isMissingChatTableError(sessError)) {
+          res.status(409).json({
+            error: 'Live chat tables are not set up yet. Run the chat SQL setup in Supabase.',
+          });
+          return;
+        }
+        throw sessError;
+      }
+      if (!sessionRow) {
+        res.status(404).json({ error: 'Chat session not found.' });
+        return;
+      }
+      sessionObj = serializeSupabaseChatSession(sessionRow as SupabaseChatSessionRow);
+
+      if (sessionObj.isHumanTakeover) {
+        res.json({ skipped: true, reason: 'human_takeover', session: sessionObj });
+        return;
+      }
+
+      const { data: msgRows } = await sbAdmin
+        .from('chat_messages')
+        .select('*')
+        .eq('session_id', sessionId)
+        .order('created_at', { ascending: false })
+        .limit(10);
+      historyMessages = ((msgRows || []) as SupabaseChatMessageRow[])
+        .reverse()
+        .map((m) => {
+          const serialized = serializeSupabaseChatMessage(m);
+          return {
+            senderType: serialized.senderType,
+            messageText: serialized.messageText,
+          };
+        });
+    } else {
+      const [sessionRow] = await db
+        .select()
+        .from(chatSessions)
+        .where(eq(chatSessions.id, sessionId));
+      if (!sessionRow) {
+        res.status(404).json({ error: 'Chat session not found.' });
+        return;
+      }
+      sessionObj = serializeDrizzleChatSession(sessionRow);
+
+      if (sessionObj.isHumanTakeover) {
+        res.json({ skipped: true, reason: 'human_takeover', session: sessionObj });
+        return;
+      }
+
+      const msgRows = await db
+        .select()
+        .from(chatMessages)
+        .where(eq(chatMessages.sessionId, sessionId))
+        .orderBy(desc(chatMessages.createdAt))
+        .limit(10);
+      historyMessages = msgRows.reverse().map((m) => {
+        const serialized = serializeDrizzleChatMessage(m);
+        return {
+          senderType: serialized.senderType,
+          messageText: serialized.messageText,
+        };
+      });
+    }
+
+    // Fetch live active products so the AI answers with accurate prices & perishable rules
+    let catalogLines: string[] = [];
+    if (sbRead) {
+      let prodRes: {
+        data: Array<{
+          name: string;
+          category?: string | null;
+          price_ngn: number;
+          is_perishable?: boolean | null;
+          delivery_zone?: string | null;
+        }> | null;
+        error: { code?: string; message?: string } | null;
+      } = await sbRead
+        .from('products')
+        .select('name,category,price_ngn,is_perishable,delivery_zone')
+        .eq('in_stock', true)
+        .limit(60);
+
+      if (prodRes.error && isMissingDeliveryZoneColumnError(prodRes.error)) {
+        prodRes = await sbRead
+          .from('products')
+          .select('name,category,price_ngn')
+          .eq('in_stock', true)
+          .limit(60);
+      }
+
+      if (!prodRes.error && prodRes.data) {
+        catalogLines = prodRes.data.map((p) => {
+          const price = `₦${Number(p.price_ngn || 0).toLocaleString('en-NG')}`;
+          const zoneLabel =
+            p.delivery_zone === 'auchi_only'
+              ? 'Auchi only (perishable)'
+              : p.is_perishable || p.delivery_zone === 'edo_state'
+                ? 'Edo State only (perishable)'
+                : 'Nationwide & international shipping';
+          return `- ${p.name} (${p.category || 'Store Item'}): ${price} — ${zoneLabel}`;
+        });
+      }
+    }
+
+    if (catalogLines.length === 0 && !sbAdmin) {
+      await ensureProductsSeeded();
+      const dbProds = await db
+        .select()
+        .from(products)
+        .where(eq(products.inStock, true))
+        .limit(60);
+      catalogLines = dbProds.map((p) => {
+        const price = `₦${Number(p.priceNgn || 0).toLocaleString('en-NG')}`;
+        const zoneLabel =
+          p.deliveryZone === 'auchi_only'
+            ? 'Auchi only (perishable)'
+            : p.isPerishable || p.deliveryZone === 'edo_state'
+              ? 'Edo State only (perishable)'
+              : 'Nationwide & international shipping';
+        return `- ${p.name} (${p.category}): ${price} — ${zoneLabel}`;
+      });
+    }
+
+    const latestCustomerMessage =
+      (parsed.data.messageText || '').trim() ||
+      [...historyMessages].reverse().find((m) => m.senderType === 'customer')?.messageText ||
+      '';
+
+    if (!latestCustomerMessage) {
+      res.json({ skipped: true, reason: 'no_message', session: sessionObj });
+      return;
+    }
+
+    const transcript = historyMessages
+      .map((m) => {
+        const roleLabel =
+          m.senderType === 'customer'
+            ? `Customer (${sessionObj!.customerName})`
+            : m.senderType === 'admin'
+              ? 'Support Team'
+              : 'Hosanna Assistant';
+        return `${roleLabel}: ${m.messageText}`;
+      })
+      .join('\n');
+
+    const systemInstruction = [
+      'You are Hosanna Assistant, a warm, polite customer support assistant for Hosanna Bakery & Gifted Collections, based at KM 132, Benin/Abuja Okene Expressway, Auchi, Edo State, Nigeria.',
+      'Rules you must strictly follow:',
+      '1. Clearly explain when relevant that fresh perishable bakery items (cakes, bread, pastries, small chops) are delivered strictly within Edo State (Auchi pickup, Auchi same-day dispatch, or Edo State addresses) to guarantee freshness, while gift hampers and non-perishable collections ship nationwide and internationally.',
+      '2. Keep every answer concise: 2 to 4 short, friendly sentences.',
+      '3. Rely strictly on the live in-stock product catalog below for product names, Naira prices, and delivery eligibility. Never invent prices or products.',
+      '4. Set needs_human_takeover to true if the customer asks for a bespoke/custom cake design quote, a bulk or corporate discount, has a payment/transfer/refund issue, or explicitly asks to speak with a person/human/admin. In that case, politely let them know an admin will join the chat shortly.',
+      '5. Otherwise set needs_human_takeover to false.',
+      '6. To track an order, guide customers to the Track Order page using their HSN tracking ID.',
+      '',
+      'Live In-Stock Catalog:',
+      catalogLines.length > 0 ? catalogLines.join('\n') : '(Catalog temporarily unavailable — invite the customer to browse the Shop page.)',
+    ].join('\n');
+
+    const promptInput = transcript
+      ? `Recent conversation:\n${transcript}\n\nRespond to the customer's latest message: "${latestCustomerMessage}"`
+      : `Customer (${sessionObj.customerName}) says: "${latestCustomerMessage}"`;
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-3.5-flash-lite',
+      system_instruction: systemInstruction,
+      input: promptInput,
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            reply: {
+              type: 'string',
+              description: 'Warm, concise 2-4 sentence reply to the customer.',
+            },
+            needs_human_takeover: {
+              type: 'boolean',
+              description:
+                'True if customer needs a custom cake quote, bulk corporate discount, payment issue help, or asked for a human.',
+            },
+          },
+          required: ['reply', 'needs_human_takeover'],
+        },
+      },
+    });
+
+    const rawText = (interaction.output_text || '').trim();
+    if (!rawText) {
+      res.status(502).json({ error: 'Assistant returned an empty reply.' });
+      return;
+    }
+
+    let replyText = '';
+    let needsHumanTakeover = false;
+    try {
+      const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+      const json = JSON.parse(cleaned) as {
+        reply?: unknown;
+        needs_human_takeover?: unknown;
+      };
+      replyText = typeof json.reply === 'string' ? json.reply.trim() : '';
+      needsHumanTakeover = Boolean(json.needs_human_takeover);
+    } catch {
+      replyText = rawText.slice(0, 1500);
+    }
+
+    if (!replyText) {
+      res.status(502).json({ error: 'Assistant returned an empty reply.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+
+    if (sbAdmin) {
+      // Re-check takeover flag right before saving so we never talk over an admin who jumped in
+      const { data: latestSess } = await sbAdmin
+        .from('chat_sessions')
+        .select('*')
+        .eq('id', sessionId)
+        .maybeSingle();
+      if (latestSess && Boolean((latestSess as SupabaseChatSessionRow).is_human_takeover)) {
+        res.json({
+          skipped: true,
+          reason: 'human_takeover',
+          session: serializeSupabaseChatSession(latestSess as SupabaseChatSessionRow),
+        });
+        return;
+      }
+
+      const msgInsert: Record<string, unknown> = {
+        session_id: sessionId,
+        sender_role: 'admin',
+        sender_type: 'ai',
+        message_text: replyText,
+      };
+      let { data: msgRow, error: msgError } = await sbAdmin
+        .from('chat_messages')
+        .insert(msgInsert)
+        .select('*')
+        .single();
+      if (msgError && isMissingAiChatColumnError(msgError)) {
+        delete msgInsert['sender_type'];
+        const retry = await sbAdmin
+          .from('chat_messages')
+          .insert(msgInsert)
+          .select('*')
+          .single();
+        msgRow = retry.data;
+        msgError = retry.error;
+      }
+      if (msgError) throw msgError;
+
+      const sessUpdate: Record<string, unknown> = {
+        last_message: replyText,
+        updated_at: nowIso,
+      };
+      if (needsHumanTakeover) {
+        sessUpdate['is_human_takeover'] = true;
+        sessUpdate['unread_admin'] =
+          Number(((latestSess || sessionObj) as SupabaseChatSessionRow).unread_admin || 0) + 1;
+      }
+
+      let { data: updatedSession, error: updError } = await sbAdmin
+        .from('chat_sessions')
+        .update(sessUpdate)
+        .eq('id', sessionId)
+        .select('*')
+        .single();
+      if (updError && isMissingAiChatColumnError(updError)) {
+        delete sessUpdate['is_human_takeover'];
+        const retry = await sbAdmin
+          .from('chat_sessions')
+          .update(sessUpdate)
+          .eq('id', sessionId)
+          .select('*')
+          .single();
+        updatedSession = retry.data;
+        updError = retry.error;
+      }
+      if (updError) throw updError;
+
+      const serializedMsg = serializeSupabaseChatMessage(msgRow as SupabaseChatMessageRow);
+      res.status(201).json({
+        skipped: false,
+        needsHumanTakeover,
+        message: { ...serializedMsg, senderType: 'ai' as const },
+        session: {
+          ...serializeSupabaseChatSession(updatedSession as SupabaseChatSessionRow),
+          isHumanTakeover: needsHumanTakeover
+            ? true
+            : Boolean((updatedSession as SupabaseChatSessionRow).is_human_takeover),
+        },
+      });
+      return;
+    }
+
+    const [latestLocal] = await db
+      .select()
+      .from(chatSessions)
+      .where(eq(chatSessions.id, sessionId));
+    if (latestLocal?.isHumanTakeover) {
+      res.json({
+        skipped: true,
+        reason: 'human_takeover',
+        session: serializeDrizzleChatSession(latestLocal),
+      });
+      return;
+    }
+
+    const [msgRow] = await db
+      .insert(chatMessages)
+      .values({
+        sessionId,
+        senderRole: 'admin',
+        senderType: 'ai',
+        messageText: replyText,
+      })
+      .returning();
+
+    const [updatedSession] = await db
+      .update(chatSessions)
+      .set({
+        lastMessage: replyText,
+        updatedAt: new Date(),
+        ...(needsHumanTakeover
+          ? {
+              isHumanTakeover: true,
+              unreadAdmin: (latestLocal?.unreadAdmin || 0) + 1,
+            }
+          : {}),
+      })
+      .where(eq(chatSessions.id, sessionId))
+      .returning();
+
+    res.status(201).json({
+      skipped: false,
+      needsHumanTakeover,
+      message: serializeDrizzleChatMessage(msgRow!),
+      session: serializeDrizzleChatSession(updatedSession!),
+    });
+  } catch (error) {
+    console.error('AI chat auto-reply failed:', error);
+    const errText = error instanceof Error ? error.message : String(error);
+    if (errText.includes('429') || errText.toLowerCase().includes('resource_exhausted')) {
+      res.status(429).json({
+        error: 'Assistant is busy right now. Our support team will reply shortly.',
+      });
+      return;
+    }
+    res.status(502).json({
+      error: 'Unable to generate an instant reply right now. Our support team has your message.',
+    });
+  } finally {
+    activeAutoReplySessions.delete(sessionId);
   }
 });
 
@@ -2599,16 +3140,7 @@ app.get('/api/admin/chat/sessions', requireAdmin, async (_req: AuthRequest, res:
       .from(chatSessions)
       .orderBy(desc(chatSessions.updatedAt));
     res.json({
-      sessions: rows.map((row) => ({
-        id: row.id,
-        customerName: row.customerName,
-        customerPhone: row.customerPhone,
-        status: row.status === 'resolved' ? 'resolved' : 'open',
-        lastMessage: row.lastMessage,
-        unreadAdmin: row.unreadAdmin,
-        updatedAt: row.updatedAt ? row.updatedAt.toISOString() : null,
-        createdAt: row.createdAt ? row.createdAt.toISOString() : null,
-      })),
+      sessions: rows.map(serializeDrizzleChatSession),
     });
   } catch (error) {
     console.error('Admin chat sessions fetch failed:', error);
@@ -2700,23 +3232,8 @@ app.get(
       }
 
       res.json({
-        session: {
-          id: finalSession.id,
-          customerName: finalSession.customerName,
-          customerPhone: finalSession.customerPhone,
-          status: finalSession.status === 'resolved' ? 'resolved' : 'open',
-          lastMessage: finalSession.lastMessage,
-          unreadAdmin: finalSession.unreadAdmin,
-          updatedAt: finalSession.updatedAt ? finalSession.updatedAt.toISOString() : null,
-          createdAt: finalSession.createdAt ? finalSession.createdAt.toISOString() : null,
-        },
-        messages: msgRows.map((m) => ({
-          id: m.id,
-          sessionId: m.sessionId,
-          senderRole: m.senderRole === 'admin' ? ('admin' as const) : ('customer' as const),
-          messageText: m.messageText,
-          createdAt: m.createdAt ? m.createdAt.toISOString() : null,
-        })),
+        session: serializeDrizzleChatSession(finalSession),
+        messages: msgRows.map(serializeDrizzleChatMessage),
       });
     } catch (error) {
       console.error('Admin chat messages fetch failed:', error);
@@ -2765,32 +3282,61 @@ app.post(
           return;
         }
 
-        const { data: msgRow, error: msgError } = await sbAdmin
+        const msgInsert: Record<string, unknown> = {
+          session_id: sessionId,
+          sender_role: 'admin',
+          sender_type: 'admin',
+          message_text: messageText,
+        };
+        let { data: msgRow, error: msgError } = await sbAdmin
           .from('chat_messages')
-          .insert({
-            session_id: sessionId,
-            sender_role: 'admin',
-            message_text: messageText,
-          })
+          .insert(msgInsert)
           .select('*')
           .single();
+        if (msgError && isMissingAiChatColumnError(msgError)) {
+          delete msgInsert['sender_type'];
+          const retry = await sbAdmin
+            .from('chat_messages')
+            .insert(msgInsert)
+            .select('*')
+            .single();
+          msgRow = retry.data;
+          msgError = retry.error;
+        }
         if (msgError) throw msgError;
 
-        const { data: updatedSession, error: updError } = await sbAdmin
+        // Manual admin reply automatically activates human takeover so AI stays quiet
+        const sessPatch: Record<string, unknown> = {
+          last_message: messageText,
+          unread_admin: 0,
+          is_human_takeover: true,
+          updated_at: nowIso,
+        };
+        let { data: updatedSession, error: updError } = await sbAdmin
           .from('chat_sessions')
-          .update({
-            last_message: messageText,
-            unread_admin: 0,
-            updated_at: nowIso,
-          })
+          .update(sessPatch)
           .eq('id', sessionId)
           .select('*')
           .single();
+        if (updError && isMissingAiChatColumnError(updError)) {
+          delete sessPatch['is_human_takeover'];
+          const retry = await sbAdmin
+            .from('chat_sessions')
+            .update(sessPatch)
+            .eq('id', sessionId)
+            .select('*')
+            .single();
+          updatedSession = retry.data;
+          updError = retry.error;
+        }
         if (updError) throw updError;
 
         res.status(201).json({
           message: serializeSupabaseChatMessage(msgRow as SupabaseChatMessageRow),
-          session: serializeSupabaseChatSession(updatedSession as SupabaseChatSessionRow),
+          session: {
+            ...serializeSupabaseChatSession(updatedSession as SupabaseChatSessionRow),
+            isHumanTakeover: true,
+          },
         });
         return;
       }
@@ -2809,6 +3355,7 @@ app.post(
         .values({
           sessionId,
           senderRole: 'admin',
+          senderType: 'admin',
           messageText,
         })
         .returning();
@@ -2818,29 +3365,15 @@ app.post(
         .set({
           lastMessage: messageText,
           unreadAdmin: 0,
+          isHumanTakeover: true,
           updatedAt: new Date(),
         })
         .where(eq(chatSessions.id, sessionId))
         .returning();
 
       res.status(201).json({
-        message: {
-          id: msgRow!.id,
-          sessionId: msgRow!.sessionId,
-          senderRole: 'admin' as const,
-          messageText: msgRow!.messageText,
-          createdAt: msgRow!.createdAt ? msgRow!.createdAt.toISOString() : null,
-        },
-        session: {
-          id: updatedSession!.id,
-          customerName: updatedSession!.customerName,
-          customerPhone: updatedSession!.customerPhone,
-          status: updatedSession!.status === 'resolved' ? 'resolved' : 'open',
-          lastMessage: updatedSession!.lastMessage,
-          unreadAdmin: updatedSession!.unreadAdmin,
-          updatedAt: updatedSession!.updatedAt ? updatedSession!.updatedAt.toISOString() : null,
-          createdAt: updatedSession!.createdAt ? updatedSession!.createdAt.toISOString() : null,
-        },
+        message: serializeDrizzleChatMessage(msgRow!),
+        session: serializeDrizzleChatSession(updatedSession!),
       });
     } catch (error) {
       console.error('Admin chat reply failed:', error);
@@ -2864,8 +3397,8 @@ app.patch(
       return;
     }
     const sessionId = idParsed.data;
-    const { status, clearUnread } = parsed.data;
-    if (status === undefined && clearUnread === undefined) {
+    const { status, clearUnread, isHumanTakeover } = parsed.data;
+    if (status === undefined && clearUnread === undefined && isHumanTakeover === undefined) {
       res.status(400).json({ error: 'No chat updates provided.' });
       return;
     }
@@ -2876,6 +3409,8 @@ app.patch(
         const patch: Record<string, unknown> = {};
         if (status !== undefined) patch['status'] = status;
         if (clearUnread) patch['unread_admin'] = 0;
+        if (isHumanTakeover !== undefined) patch['is_human_takeover'] = isHumanTakeover;
+
         const { data: updated, error } = await sbAdmin
           .from('chat_sessions')
           .update(patch)
@@ -2886,6 +3421,13 @@ app.patch(
           if (isMissingChatTableError(error)) {
             res.status(409).json({
               error: 'Live chat tables are not set up yet. Run the chat SQL setup in Supabase.',
+            });
+            return;
+          }
+          if (isMissingAiChatColumnError(error)) {
+            res.status(409).json({
+              error:
+                'Run the AI live chat SQL migration in Supabase to enable Take Over / Resume AI.',
             });
             return;
           }
@@ -2902,6 +3444,7 @@ app.patch(
       const dbPatch: Partial<typeof chatSessions.$inferInsert> = {};
       if (status !== undefined) dbPatch.status = status;
       if (clearUnread) dbPatch.unreadAdmin = 0;
+      if (isHumanTakeover !== undefined) dbPatch.isHumanTakeover = isHumanTakeover;
       const [updated] = await db
         .update(chatSessions)
         .set(dbPatch)
@@ -2912,16 +3455,7 @@ app.patch(
         return;
       }
       res.json({
-        session: {
-          id: updated.id,
-          customerName: updated.customerName,
-          customerPhone: updated.customerPhone,
-          status: updated.status === 'resolved' ? 'resolved' : 'open',
-          lastMessage: updated.lastMessage,
-          unreadAdmin: updated.unreadAdmin,
-          updatedAt: updated.updatedAt ? updated.updatedAt.toISOString() : null,
-          createdAt: updated.createdAt ? updated.createdAt.toISOString() : null,
-        },
+        session: serializeDrizzleChatSession(updated),
       });
     } catch (error) {
       console.error('Admin chat session update failed:', error);

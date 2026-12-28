@@ -112,12 +112,14 @@ export interface StorePublicConfig {
 }
 
 export type ChatSenderRole = 'customer' | 'admin';
+export type ChatSenderType = 'customer' | 'ai' | 'admin';
 
 export interface ChatSessionRecord {
   id: string;
   customerName: string;
   customerPhone: string;
   status: 'open' | 'resolved';
+  isHumanTakeover?: boolean;
   lastMessage: string;
   unreadAdmin: number;
   updatedAt: string | null;
@@ -128,6 +130,7 @@ export interface ChatMessageRecord {
   id: string;
   sessionId: string;
   senderRole: ChatSenderRole;
+  senderType?: ChatSenderType;
   messageText: string;
   createdAt: string | null;
 }

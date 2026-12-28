@@ -1,12 +1,20 @@
 import { useEffect, useRef, useState, useCallback, type FormEvent } from 'react';
-import { useLocation } from 'react-router-dom';
-import { MessageCircle, Send, X, RotateCcw, Clock } from 'lucide-react';
+import { Link, useLocation } from 'react-router-dom';
+import {
+  MessageCircle,
+  Send,
+  X,
+  RotateCcw,
+  Clock,
+  Sparkles,
+  Headphones,
+} from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { buildWhatsAppLink } from '../lib/format';
 import { STORE_NAME } from '../lib/constants';
 import { supabase } from '../lib/supabase';
 import { playChatChime } from '../lib/sound';
-import type { ChatMessageRecord, ChatSessionRecord } from '../lib/types';
+import type { ChatMessageRecord, ChatSenderType, ChatSessionRecord } from '../lib/types';
 
 const SESSION_STORAGE_KEY = 'hosanna_live_chat_session_id';
 const NO_REPLY_FALLBACK_MS = 2 * 60 * 1000; // 2 minutes
@@ -23,9 +31,24 @@ interface RawRealtimeChatMessage {
   id: string;
   session_id: string;
   sender_role: string;
+  sender_type?: string | null;
   message_text: string;
   created_at: string | null;
 }
+
+function resolveSenderType(row: { sender_role: string; sender_type?: string | null }): ChatSenderType {
+  if (row.sender_type === 'ai' || row.sender_type === 'admin' || row.sender_type === 'customer') {
+    return row.sender_type;
+  }
+  if (row.sender_role === 'ai') return 'ai';
+  return row.sender_role === 'admin' ? 'admin' : 'customer';
+}
+
+const DELIVERY_ZONES_FAQ_REPLY =
+  'Fresh perishable bakery items (cakes, bread, pastries & small chops) are delivered strictly within Edo State—via Auchi pickup, Auchi same-day dispatch, or Edo State addresses—to guarantee freshness. Gift hampers and non-perishable collections ship nationwide across Nigeria and internationally!';
+
+const TRACK_ORDER_FAQ_REPLY =
+  'You can track your order live on our Track Order page using your HSN tracking ID (sent on your receipt). Visit /track anytime to check live status updates!';
 
 function mergeMessageIdempotent(
   prev: ChatMessageRecord[],
@@ -70,6 +93,8 @@ export function WhatsAppWidget() {
   // Active chat composer state
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [aiTyping, setAiTyping] = useState(false);
+  const [requestingAdmin, setRequestingAdmin] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   // Unread admin replies while minimized + 2-minute WhatsApp fallback prompt
@@ -110,7 +135,7 @@ export function WhatsAppWidget() {
     if (open && session) {
       scrollToBottom();
     }
-  }, [open, session, messages, showWhatsAppFallback, scrollToBottom]);
+  }, [open, session, messages, aiTyping, showWhatsAppFallback, scrollToBottom]);
 
   // Restore saved session and silently poll for new admin replies
   const fetchSessionHistory = useCallback(
@@ -194,6 +219,7 @@ export function WhatsAppWidget() {
             prev &&
             prev.id === data.session.id &&
             prev.status === data.session.status &&
+            Boolean(prev.isHumanTakeover) === Boolean(data.session.isHumanTakeover) &&
             prev.lastMessage === data.session.lastMessage &&
             prev.updatedAt === data.session.updatedAt &&
             prev.unreadAdmin === data.session.unreadAdmin
@@ -204,9 +230,15 @@ export function WhatsAppWidget() {
         });
 
         setMessages((prev) => {
+          const localFaqs = prev.filter((m) => m.id.startsWith('local-faq-'));
+          const combinedIncoming = [...incomingMessages, ...localFaqs];
           if (
-            prev.length === incomingMessages.length &&
-            prev.every((m, idx) => m.id === incomingMessages[idx]?.id)
+            prev.length === combinedIncoming.length &&
+            prev.every(
+              (m, idx) =>
+                m.id === combinedIncoming[idx]?.id &&
+                m.senderType === combinedIncoming[idx]?.senderType,
+            )
           ) {
             return prev;
           }
@@ -278,10 +310,12 @@ export function WhatsAppWidget() {
               if (knownMessageIdsRef.current.has(row.id)) return;
               knownMessageIdsRef.current.add(row.id);
 
+              const senderType = resolveSenderType(row);
               const incoming: ChatMessageRecord = {
                 id: row.id,
                 sessionId: row.session_id,
-                senderRole: row.sender_role === 'admin' ? 'admin' : 'customer',
+                senderRole: senderType === 'customer' ? 'customer' : 'admin',
+                senderType,
                 messageText: row.message_text || '',
                 createdAt: row.created_at || new Date().toISOString(),
               };
@@ -414,10 +448,109 @@ export function WhatsAppWidget() {
       setMessages(data.messages || []);
       setFirstMessage('');
       setShowWhatsAppFallback(false);
+
+      if (textClean && !data.session.isHumanTakeover) {
+        void triggerAiAutoReply(data.session.id, textClean);
+      }
     } catch {
       setErrorMsg('Unable to connect right now. Please try WhatsApp below.');
     } finally {
       setStarting(false);
+    }
+  };
+
+  const triggerAiAutoReply = async (sessionId: string, messageText: string) => {
+    setAiTyping(true);
+    try {
+      const res = await fetch('/api/chat/auto-reply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId, messageText }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        skipped?: boolean;
+        message?: ChatMessageRecord;
+        session?: ChatSessionRecord;
+      } | null;
+
+      if (!res.ok || !data) {
+        return;
+      }
+      if (data.session) {
+        setSession(data.session);
+      }
+      if (!data.skipped && data.message) {
+        if (!knownMessageIdsRef.current.has(data.message.id)) {
+          knownMessageIdsRef.current.add(data.message.id);
+          playChatChime('customer');
+          if (!openRef.current) {
+            setUnreadReplies((c) => c + 1);
+          }
+        }
+        setShowWhatsAppFallback(false);
+        setMessages((prev) => mergeMessageIdempotent(prev, data.message!));
+      }
+    } catch {
+      // Customer message is already saved; human support can still reply.
+    } finally {
+      setAiTyping(false);
+    }
+  };
+
+  const appendLocalFaqExchange = (question: string, answer: string) => {
+    if (!session) return;
+    const now = Date.now();
+    const userMsg: ChatMessageRecord = {
+      id: `local-faq-q-${now}`,
+      sessionId: session.id,
+      senderRole: 'customer',
+      senderType: 'customer',
+      messageText: question,
+      createdAt: new Date(now).toISOString(),
+    };
+    const botMsg: ChatMessageRecord = {
+      id: `local-faq-a-${now + 1}`,
+      sessionId: session.id,
+      senderRole: 'admin',
+      senderType: 'ai',
+      messageText: answer,
+      createdAt: new Date(now + 1).toISOString(),
+    };
+    knownMessageIdsRef.current.add(userMsg.id);
+    knownMessageIdsRef.current.add(botMsg.id);
+    setShowWhatsAppFallback(false);
+    setMessages((prev) => mergeMessageIdempotent(mergeMessageIdempotent(prev, userMsg), botMsg));
+  };
+
+  const handleRequestAdminHandoff = async () => {
+    if (!session || requestingAdmin) return;
+    setRequestingAdmin(true);
+    setErrorMsg('');
+    try {
+      const res = await fetch(`/api/chat/sessions/${encodeURIComponent(session.id)}/handoff`, {
+        method: 'POST',
+      });
+      const data = (await res.json().catch(() => null)) as {
+        message?: ChatMessageRecord;
+        session?: ChatSessionRecord;
+        error?: string;
+      } | null;
+      if (!res.ok || !data?.message) {
+        setErrorMsg(data?.error || 'Could not alert support right now.');
+        return;
+      }
+      knownMessageIdsRef.current.add(data.message.id);
+      setMessages((prev) => mergeMessageIdempotent(prev, data.message!));
+      if (data.session) {
+        setSession(data.session);
+      } else {
+        setSession((prev) => (prev ? { ...prev, isHumanTakeover: true } : prev));
+      }
+      setShowWhatsAppFallback(false);
+    } catch {
+      setErrorMsg('Network issue — please try WhatsApp below.');
+    } finally {
+      setRequestingAdmin(false);
     }
   };
 
@@ -450,7 +583,12 @@ export function WhatsAppWidget() {
       setShowWhatsAppFallback(false);
       knownMessageIdsRef.current.add(data.message.id);
       setMessages((prev) => mergeMessageIdempotent(prev, data.message!));
+      const updatedSession = data.session ?? session;
       if (data.session) setSession(data.session);
+
+      if (!updatedSession.isHumanTakeover) {
+        void triggerAiAutoReply(session.id, textClean);
+      }
     } catch {
       setErrorMsg('Network issue — please try sending again or continue on WhatsApp.');
     } finally {
@@ -471,6 +609,7 @@ export function WhatsAppWidget() {
     setDraft('');
     setFirstMessage('');
     setErrorMsg('');
+    setAiTyping(false);
     setShowWhatsAppFallback(false);
     setUnreadReplies(0);
   };
@@ -507,8 +646,10 @@ export function WhatsAppWidget() {
                 {session
                   ? session.status === 'resolved'
                     ? 'Conversation marked resolved · reply to reopen'
-                    : `Chatting as ${session.customerName}`
-                  : 'Auchi order desk · Real-time support'}
+                    : session.isHumanTakeover
+                      ? `Support Team joined · ${session.customerName}`
+                      : `Hosanna Assistant active · ${session.customerName}`
+                  : 'Instant answers & live Auchi support'}
               </p>
             </div>
             <div className="flex items-center gap-1 shrink-0">
@@ -668,6 +809,9 @@ export function WhatsAppWidget() {
 
                 {messages.map((msg) => {
                   const isCustomer = msg.senderRole === 'customer';
+                  const isAi =
+                    !isCustomer && (msg.senderType === 'ai' || (!msg.senderType && false));
+                  const isTrackFaq = msg.id.startsWith('local-faq-a-') && msg.messageText.includes('/track');
                   return (
                     <div
                       key={msg.id}
@@ -681,11 +825,36 @@ export function WhatsAppWidget() {
                         }`}
                       >
                         {!isCustomer && (
-                          <p className="mb-0.5 text-[10px] font-bold text-[#E0760C]">
-                            Hosanna Support
+                          <p
+                            className={`mb-1 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                              isAi
+                                ? 'bg-orange-50 text-[#E0760C]'
+                                : 'bg-emerald-50 text-emerald-700'
+                            }`}
+                          >
+                            {isAi ? (
+                              <>
+                                <Sparkles className="h-2.5 w-2.5" />
+                                <span>Hosanna Assistant</span>
+                              </>
+                            ) : (
+                              <>
+                                <Headphones className="h-2.5 w-2.5" />
+                                <span>Support Team</span>
+                              </>
+                            )}
                           </p>
                         )}
                         <p className="whitespace-pre-wrap break-words">{msg.messageText}</p>
+                        {isTrackFaq && (
+                          <Link
+                            to="/track"
+                            onClick={() => setOpen(false)}
+                            className="mt-1.5 inline-flex items-center gap-1 rounded-md bg-[#F68B1E] px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-[#E0760C]"
+                          >
+                            Open Track Order Page
+                          </Link>
+                        )}
                         <p className="mt-1 text-right text-[10px] text-neutral-500">
                           {formatMessageTime(msg.createdAt)}
                         </p>
@@ -693,6 +862,15 @@ export function WhatsAppWidget() {
                     </div>
                   );
                 })}
+
+                {aiTyping && (
+                  <div className="flex justify-start">
+                    <div className="inline-flex items-center gap-1.5 rounded-xl rounded-tl-sm bg-white px-3 py-2 text-[11px] font-medium text-neutral-600 shadow-sm">
+                      <Sparkles className="h-3 w-3 text-[#F68B1E] animate-pulse" />
+                      <span>Hosanna Assistant is typing...</span>
+                    </div>
+                  </div>
+                )}
 
                 {showWhatsAppFallback && (
                   <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950 shadow-sm space-y-2">
@@ -722,6 +900,36 @@ export function WhatsAppWidget() {
                 )}
 
                 <div ref={endOfMessagesRef} />
+              </div>
+
+              {/* Zero-Cost Quick-Tap FAQ Buttons */}
+              <div className="flex items-center gap-1.5 overflow-x-auto border-t border-neutral-100 bg-neutral-50 px-2.5 py-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => appendLocalFaqExchange('Delivery Zones', DELIVERY_ZONES_FAQ_REPLY)}
+                  className="shrink-0 rounded-md border border-orange-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#282828] hover:border-[#F68B1E] hover:bg-orange-50 transition-colors cursor-pointer"
+                >
+                  Delivery Zones
+                </button>
+                <button
+                  type="button"
+                  onClick={() => appendLocalFaqExchange('Track My Order', TRACK_ORDER_FAQ_REPLY)}
+                  className="shrink-0 rounded-md border border-orange-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#282828] hover:border-[#F68B1E] hover:bg-orange-50 transition-colors cursor-pointer"
+                >
+                  Track My Order
+                </button>
+                <button
+                  type="button"
+                  disabled={requestingAdmin || Boolean(session.isHumanTakeover)}
+                  onClick={() => void handleRequestAdminHandoff()}
+                  className="shrink-0 rounded-md border border-emerald-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:border-emerald-400 hover:bg-emerald-50 disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  {session.isHumanTakeover
+                    ? 'Admin Notified'
+                    : requestingAdmin
+                      ? 'Notifying...'
+                      : 'Speak to Admin'}
+                </button>
               </div>
 
               {/* Message Composer */}

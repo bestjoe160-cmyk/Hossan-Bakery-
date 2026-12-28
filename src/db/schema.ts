@@ -117,6 +117,7 @@ export const chatSessions = pgTable('chat_sessions', {
   customerName: text('customer_name').notNull(),
   customerPhone: text('customer_phone').notNull().default(''),
   status: text('status').notNull().default('open'),
+  isHumanTakeover: boolean('is_human_takeover').notNull().default(false),
   lastMessage: text('last_message').notNull().default(''),
   unreadAdmin: integer('unread_admin').notNull().default(0),
   updatedAt: timestamp('updated_at').defaultNow(),
@@ -129,6 +130,7 @@ export const chatMessages = pgTable('chat_messages', {
     .notNull()
     .references(() => chatSessions.id, { onDelete: 'cascade' }),
   senderRole: text('sender_role').notNull(),
+  senderType: text('sender_type').notNull().default('customer'),
   messageText: text('message_text').notNull(),
   createdAt: timestamp('created_at').defaultNow(),
 });

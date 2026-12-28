@@ -1,16 +1,35 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
+  Bot,
   CheckCircle2,
+  Headphones,
   MessageCircle,
   RefreshCw,
   RotateCcw,
   Send,
+  Sparkles,
+  UserCheck,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { playChatChime } from '../lib/sound';
 import { buildWhatsAppLink } from '../lib/format';
-import type { ChatMessageRecord, ChatSessionRecord } from '../lib/types';
+import type { ChatMessageRecord, ChatSenderType, ChatSessionRecord } from '../lib/types';
+
+const CANNED_RESPONSES = [
+  {
+    label: 'Order Confirmed & Baking',
+    text: 'Thank you for your order! We have confirmed your details and our Auchi bakery team is now preparing it fresh for you. We will update you as soon as it is ready.',
+  },
+  {
+    label: 'Dispatched for Delivery',
+    text: 'Good news! Your order has been carefully packed and dispatched for delivery. Our rider or courier will reach out shortly using the phone number on your order.',
+  },
+  {
+    label: 'Custom Order Follow-Up',
+    text: 'Hello! Thank you for reaching out about a custom/bulk order. Please share your preferred event date, size/quantity, flavor, and delivery location so we can send you an exact quote.',
+  },
+] as const;
 
 interface AdminLiveSupportProps {
   adminFetch: (url: string, init?: RequestInit) => Promise<Response>;
@@ -25,8 +44,17 @@ interface RawRealtimeMessage {
   id: string;
   session_id: string;
   sender_role: string;
+  sender_type?: string | null;
   message_text: string;
   created_at: string | null;
+}
+
+function resolveSenderType(row: { sender_role: string; sender_type?: string | null }): ChatSenderType {
+  if (row.sender_type === 'ai' || row.sender_type === 'admin' || row.sender_type === 'customer') {
+    return row.sender_type;
+  }
+  if (row.sender_role === 'ai') return 'ai';
+  return row.sender_role === 'admin' ? 'admin' : 'customer';
 }
 
 function mergeMessageIdempotent(
@@ -82,6 +110,7 @@ export function AdminLiveSupport({
   const [replyText, setReplyText] = useState('');
   const [sending, setSending] = useState(false);
   const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [updatingTakeover, setUpdatingTakeover] = useState(false);
 
   const activeSessionIdRef = useRef<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -182,10 +211,12 @@ export function AdminLiveSupport({
           const row = payload.new as RawRealtimeMessage;
           if (!row?.id || !row.session_id) return;
 
+          const senderType = resolveSenderType(row);
           const incoming: ChatMessageRecord = {
             id: row.id,
             sessionId: row.session_id,
-            senderRole: row.sender_role === 'admin' ? 'admin' : 'customer',
+            senderRole: senderType === 'customer' ? 'customer' : 'admin',
+            senderType,
             messageText: row.message_text || '',
             createdAt: row.created_at || new Date().toISOString(),
           };
@@ -302,6 +333,44 @@ export function AdminLiveSupport({
       showToast('Unable to update chat status.', 'error');
     } finally {
       setUpdatingStatus(false);
+    }
+  };
+
+  const handleToggleTakeover = async (session: ChatSessionRecord) => {
+    const nextTakeover = !Boolean(session.isHumanTakeover);
+    setUpdatingTakeover(true);
+    try {
+      const res = await adminFetch(
+        `/api/admin/chat/sessions/${encodeURIComponent(session.id)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ isHumanTakeover: nextTakeover }),
+        },
+      );
+      if (res.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      const data = (await res.json().catch(() => null)) as {
+        session?: ChatSessionRecord;
+        error?: string;
+      } | null;
+      if (!res.ok || !data?.session) {
+        throw new Error(data?.error || 'Could not update AI control.');
+      }
+      setSessions((prev) => prev.map((s) => (s.id === data.session!.id ? data.session! : s)));
+      showToast(
+        nextTakeover
+          ? `You took over the chat with ${session.customerName}. AI replies paused.`
+          : `Hosanna Assistant resumed for ${session.customerName}.`,
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Unable to toggle chat control.',
+        'error',
+      );
+    } finally {
+      setUpdatingTakeover(false);
     }
   };
 
@@ -427,15 +496,26 @@ export function AdminLiveSupport({
                           {sess.unreadAdmin}
                         </span>
                       ) : (
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold shrink-0 ${
-                            sess.status === 'resolved'
-                              ? 'bg-neutral-100 text-neutral-600'
-                              : 'bg-emerald-50 text-emerald-700'
-                          }`}
-                        >
-                          {sess.status === 'resolved' ? 'Resolved' : 'Open'}
-                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[9px] font-semibold ${
+                              sess.isHumanTakeover
+                                ? 'bg-amber-50 text-amber-800'
+                                : 'bg-orange-50 text-[#E0760C]'
+                            }`}
+                          >
+                            {sess.isHumanTakeover ? 'Human' : 'AI'}
+                          </span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                              sess.status === 'resolved'
+                                ? 'bg-neutral-100 text-neutral-600'
+                                : 'bg-emerald-50 text-emerald-700'
+                            }`}
+                          >
+                            {sess.status === 'resolved' ? 'Resolved' : 'Open'}
+                          </span>
+                        </div>
                       )}
                     </div>
                   </button>
@@ -488,6 +568,15 @@ export function AdminLiveSupport({
                       >
                         {activeSession.status === 'resolved' ? 'Resolved' : 'Open'}
                       </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                          activeSession.isHumanTakeover
+                            ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                            : 'bg-orange-50 text-[#E0760C] border border-orange-200'
+                        }`}
+                      >
+                        {activeSession.isHumanTakeover ? 'Human Mode' : 'AI Active'}
+                      </span>
                     </div>
                     {activeSession.customerPhone && (
                       <p className="text-[11px] text-neutral-500 tabular-nums">
@@ -497,7 +586,30 @@ export function AdminLiveSupport({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={updatingTakeover}
+                    onClick={() => void handleToggleTakeover(activeSession)}
+                    className={`inline-flex h-8 items-center gap-1 rounded-md border px-2.5 text-[11px] font-semibold transition-colors disabled:opacity-50 cursor-pointer ${
+                      activeSession.isHumanTakeover
+                        ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                        : 'border-[#F68B1E] bg-orange-50 text-[#C86407] hover:bg-orange-100'
+                    }`}
+                  >
+                    {activeSession.isHumanTakeover ? (
+                      <>
+                        <Bot className="h-3.5 w-3.5" />
+                        <span>Resume AI</span>
+                      </>
+                    ) : (
+                      <>
+                        <UserCheck className="h-3.5 w-3.5" />
+                        <span>Take Over Chat</span>
+                      </>
+                    )}
+                  </button>
+
                   {activeSession.customerPhone && (
                     <a
                       href={buildWhatsAppLink(
@@ -548,23 +660,49 @@ export function AdminLiveSupport({
                   </p>
                 ) : (
                   messages.map((msg) => {
-                    const isAdmin = msg.senderRole === 'admin';
+                    const isCustomer = msg.senderRole === 'customer';
+                    const isAi = !isCustomer && msg.senderType === 'ai';
                     return (
                       <div
                         key={msg.id}
-                        className={`flex ${isAdmin ? 'justify-end' : 'justify-start'}`}
+                        className={`flex ${!isCustomer ? 'justify-end' : 'justify-start'}`}
                       >
                         <div
                           className={`max-w-[78%] rounded-xl px-3.5 py-2 text-xs leading-relaxed shadow-sm ${
-                            isAdmin
-                              ? 'rounded-tr-sm bg-[#282828] text-white'
-                              : 'rounded-tl-sm bg-white text-[#282828]'
+                            isAi
+                              ? 'rounded-tr-sm bg-orange-50 text-[#282828] border border-orange-200'
+                              : !isCustomer
+                                ? 'rounded-tr-sm bg-[#282828] text-white'
+                                : 'rounded-tl-sm bg-white text-[#282828]'
                           }`}
                         >
+                          {!isCustomer && (
+                            <p
+                              className={`mb-1 inline-flex items-center gap-1 text-[10px] font-semibold ${
+                                isAi ? 'text-[#E0760C]' : 'text-emerald-300'
+                              }`}
+                            >
+                              {isAi ? (
+                                <>
+                                  <Sparkles className="h-2.5 w-2.5" />
+                                  <span>Hosanna Assistant</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Headphones className="h-2.5 w-2.5" />
+                                  <span>Support Team</span>
+                                </>
+                              )}
+                            </p>
+                          )}
                           <p className="whitespace-pre-wrap break-words">{msg.messageText}</p>
                           <p
                             className={`mt-1 text-right text-[10px] ${
-                              isAdmin ? 'text-neutral-300' : 'text-neutral-500'
+                              isAi
+                                ? 'text-neutral-500'
+                                : !isCustomer
+                                  ? 'text-neutral-300'
+                                  : 'text-neutral-500'
                             }`}
                           >
                             {formatShortTimestamp(msg.createdAt)}
@@ -575,6 +713,23 @@ export function AdminLiveSupport({
                   })
                 )}
                 <div ref={endRef} />
+              </div>
+
+              {/* One-Click Canned Responses */}
+              <div className="flex items-center gap-1.5 overflow-x-auto border-t border-neutral-100 bg-neutral-50 px-3 py-2 shrink-0">
+                <span className="shrink-0 text-[10px] font-semibold text-neutral-500 mr-0.5">
+                  Quick replies:
+                </span>
+                {CANNED_RESPONSES.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => setReplyText(preset.text)}
+                    className="shrink-0 rounded-md border border-neutral-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#282828] hover:border-[#F68B1E] hover:bg-orange-50 hover:text-[#C86407] transition-colors cursor-pointer"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
               </div>
 
               {/* Reply Composer */}
